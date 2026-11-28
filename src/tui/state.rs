@@ -72,6 +72,10 @@ impl DriveUiState {
                 ),
                 kind: CompactLogKind::Info,
             });
+            logs.extend(plan.warnings.iter().map(|warning| CompactLogLine {
+                text: format!("AVISO: {warning}"),
+                kind: CompactLogKind::FileErr,
+            }));
         } else {
             logs.push_back(CompactLogLine {
                 text: "Unidade indisponível ou não montada.".to_owned(),
@@ -632,10 +636,12 @@ mod tests {
                     name: "Windows".to_owned(),
                     mode: CompactMode::StandardExe(Algorithm::Xpress4k),
                     force: false,
+                    recursive: true,
                 }],
                 skipped_excluded: vec!["Programs".to_owned()],
                 skipped_reparse: vec![],
                 skipped_inaccessible: vec![],
+                warnings: vec![],
             },
             DrivePlan {
                 label: "D:".to_owned(),
@@ -647,6 +653,7 @@ mod tests {
                 skipped_excluded: vec![],
                 skipped_reparse: vec![],
                 skipped_inaccessible: vec![],
+                warnings: vec![],
             },
         ]
     }

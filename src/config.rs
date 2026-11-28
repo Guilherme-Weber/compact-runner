@@ -53,6 +53,7 @@ impl fmt::Display for Algorithm {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DriveConfig {
     pub letter: String,
     pub algorithm: Algorithm,
@@ -68,13 +69,19 @@ impl DriveConfig {
 }
 
 /// Regra específica para uma pasta individual na configuração (`[[folders]]`).
+///
+/// Vale para a pasta e todas as subpastas dela; entre regras aninhadas, a mais específica vence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FolderRule {
     pub path: PathBuf,
     pub algorithm: Algorithm,
 }
 
+/// Chaves desconhecidas são rejeitadas (`deny_unknown_fields`): um erro de digitação como
+/// `exludes` não pode esvaziar as exclusões em silêncio e mandar `C:\Windows` para a fila.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppConfig {
     #[serde(default = "default_true")]
     pub auto_update: bool,
@@ -167,8 +174,9 @@ impl AppConfig {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Falha ao ler configuração em {}", path.display()))?;
         let cfg: Self = toml::from_str(&content)
-            .with_context(|| format!("Erro de sintaxe TOML em {}", path.display()))?;
-        cfg.validate()?;
+            .with_context(|| format!("Configuração inválida em {}", path.display()))?;
+        cfg.validate()
+            .with_context(|| format!("Configuração inválida em {}", path.display()))?;
         Ok(cfg)
     }
 
@@ -186,6 +194,27 @@ impl AppConfig {
             }
             seen.push(letter);
         }
+
+        let mut seen_rules: Vec<String> = Vec::with_capacity(self.folders.len());
+        for rule in &self.folders {
+            let shown = rule.path.display();
+            let key = normalize_path_key(&rule.path.to_string_lossy());
+            let Some(letter) = drive_letter_from_path(&rule.path) else {
+                bail!("Regra [[folders]] sem letra de unidade: '{shown}' (use ex.: C:\\Jogos)");
+            };
+            let root = format!("{}:", letter.to_ascii_lowercase());
+            if key != root && !key.starts_with(&format!("{root}\\")) {
+                bail!(
+                    "Regra [[folders]] com caminho relativo à unidade: '{shown}' (use ex.: C:\\Jogos)"
+                );
+            }
+            if seen_rules.contains(&key) {
+                bail!("Regra [[folders]] duplicada: '{shown}'");
+            }
+            seen_rules.push(key);
+        }
+
+        validate_update_repo(&self.update_repo)?;
         Ok(())
     }
 
@@ -195,24 +224,13 @@ impl AppConfig {
     }
 
     /// Resolves the preferred compression algorithm for an arbitrary folder path:
-    /// 1. Explicit rule in `[[folders]]` (exact or parent match)
+    /// 1. Rule in `[[folders]]` for the path itself or one of its parents (the most specific,
+    ///    i.e. longest, matching rule wins)
     /// 2. Matching drive letter in `[[drives]]` (e.g. `C:\...` -> `XPRESS4K`, `D:\...` -> `LZX`)
     /// 3. `default_single_folder_algorithm`
     pub fn algorithm_for_path(&self, path: &Path) -> Algorithm {
-        let norm_input = path
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .to_ascii_lowercase();
-
-        for rule in &self.folders {
-            let norm_rule = rule
-                .path
-                .to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_ascii_lowercase();
-            if !norm_rule.is_empty() && norm_input == norm_rule {
-                return rule.algorithm;
-            }
+        if let Some(rule) = self.folder_rule_for(path) {
+            return rule.algorithm;
         }
 
         if let Some(letter) = drive_letter_from_path(path) {
@@ -224,6 +242,56 @@ impl AppConfig {
         }
 
         self.default_single_folder_algorithm
+    }
+
+    /// The most specific `[[folders]]` rule covering `path` (the path itself or a parent).
+    pub fn folder_rule_for(&self, path: &Path) -> Option<&FolderRule> {
+        let key = normalize_path_key(&path.to_string_lossy());
+        self.folders
+            .iter()
+            .filter_map(|rule| {
+                let rule_key = normalize_path_key(&rule.path.to_string_lossy());
+                path_is_within(&key, &rule_key).then_some((rule_key.len(), rule))
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, rule)| rule)
+    }
+}
+
+/// Comparison key for Windows paths: no `\\?\` prefix, `\` separators, no trailing separator,
+/// ASCII lowercase (NTFS is case-insensitive). `C:\` becomes `c:`.
+pub fn normalize_path_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unprefixed = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    unprefixed
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// `true` when `path_key` is `ancestor_key` itself or lies below it (on a component boundary,
+/// so `c:\programs2` is not inside `c:\programs`). Both must come from [`normalize_path_key`].
+pub fn path_is_within(path_key: &str, ancestor_key: &str) -> bool {
+    !ancestor_key.is_empty()
+        && path_key
+            .strip_prefix(ancestor_key)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// `update_repo` must look like `owner/repo` (GitHub's allowed characters): it ends up in the
+/// URL the elevated updater downloads from.
+fn validate_update_repo(repo: &str) -> Result<()> {
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    match repo.split_once('/') {
+        Some((owner, name)) if valid_part(owner) && valid_part(name) => Ok(()),
+        _ => bail!("update_repo inválido: '{repo}' (use o formato dono/repositorio)"),
     }
 }
 
@@ -251,6 +319,7 @@ mod tests {
     #[test]
     fn default_config_parses_with_expected_drives_and_updater() {
         let cfg = AppConfig::default();
+        cfg.validate().unwrap();
         assert!(cfg.auto_update);
         assert_eq!(cfg.drives.len(), 4);
         assert_eq!(cfg.drives[0].normalized_letter().unwrap(), 'C');
@@ -297,6 +366,96 @@ mod tests {
             cfg.algorithm_for_path(Path::new(r"Z:\Other")),
             Algorithm::Lzx
         );
+    }
+
+    #[test]
+    fn folder_rules_cover_subfolders_and_most_specific_rule_wins() {
+        let mut cfg = AppConfig::default();
+        cfg.folders.push(FolderRule {
+            path: PathBuf::from(r"C:\Programs\Leve"),
+            algorithm: Algorithm::Xpress8k,
+        });
+
+        // Subpasta de C:\Programs herda o LZX da regra-pai (antes caía no XPRESS4K do disco).
+        assert_eq!(
+            cfg.algorithm_for_path(Path::new(r"C:\Programs\Sub\Mais")),
+            Algorithm::Lzx
+        );
+        // A regra mais específica vence, também para os descendentes dela.
+        assert_eq!(
+            cfg.algorithm_for_path(Path::new(r"c:/programs/leve/x/")),
+            Algorithm::Xpress8k
+        );
+        assert_eq!(
+            cfg.algorithm_for_path(Path::new(r"\\?\C:\Programs\Leve")),
+            Algorithm::Xpress8k
+        );
+        // Só casa em fronteira de componente: C:\Programs2 não está dentro de C:\Programs.
+        assert_eq!(
+            cfg.algorithm_for_path(Path::new(r"C:\Programs2")),
+            Algorithm::Xpress4k
+        );
+    }
+
+    #[test]
+    fn path_is_within_respects_component_boundaries() {
+        assert!(path_is_within(r"c:\a\b", r"c:\a"));
+        assert!(path_is_within(r"c:\a", r"c:\a"));
+        assert!(path_is_within(r"c:\a", "c:"));
+        assert!(!path_is_within(r"c:\ab", r"c:\a"));
+        assert!(!path_is_within(r"c:\a", r"c:\a\b"));
+        assert!(!path_is_within(r"c:\a", ""));
+        assert_eq!(normalize_path_key(r" \\?\C:\Jogos\ "), r"c:\jogos");
+        assert_eq!(normalize_path_key("C:/"), "c:");
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected_instead_of_silently_ignored() {
+        // `exludes` (erro de digitação) antes deixava as exclusões vazias e o C:\Windows na fila.
+        let typo =
+            "[[drives]]\nletter = \"C\"\nalgorithm = \"XPRESS4K\"\nexludes = [\"Windows\"]\n";
+        let err = toml::from_str::<AppConfig>(typo).unwrap_err().to_string();
+        assert!(err.contains("exludes"), "{err}");
+
+        let top_level = "auto_updat = false\n[[drives]]\nletter = \"C\"\nalgorithm = \"LZX\"\n";
+        assert!(toml::from_str::<AppConfig>(top_level).is_err());
+
+        let rule = "[[folders]]\npath = 'C:\\x'\nalgoritm = 'LZX'\nalgorithm = 'LZX'\n";
+        assert!(toml::from_str::<AppConfig>(rule).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_bad_folder_rules_and_update_repo() {
+        let with_rule = |path: &str| {
+            let mut cfg = AppConfig::default();
+            cfg.folders.push(FolderRule {
+                path: PathBuf::from(path),
+                algorithm: Algorithm::Lzx,
+            });
+            cfg.validate()
+        };
+        assert!(with_rule(r"D:\Jogos").is_ok());
+        assert!(with_rule("E:").is_ok());
+        assert!(with_rule(r"Jogos\Steam").is_err());
+        assert!(with_rule(r"C:Jogos").is_err());
+        // Duplicata de C:\Programs (já presente no padrão), com outra grafia.
+        assert!(with_rule(r"c:/programs/").is_err());
+
+        for (repo, ok) in [
+            ("Guilherme-Weber/compact-runner", true),
+            ("dono/repo.rs", true),
+            ("dono", false),
+            ("dono/repo/extra", false),
+            ("../repo", false),
+            ("dono/repo?x=1", false),
+            ("", false),
+        ] {
+            let cfg = AppConfig {
+                update_repo: repo.to_owned(),
+                ..AppConfig::default()
+            };
+            assert_eq!(cfg.validate().is_ok(), ok, "{repo}");
+        }
     }
 
     #[test]

@@ -13,7 +13,9 @@ use tokio_util::sync::CancellationToken;
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-use crate::config::{Algorithm, AppConfig, DriveConfig, FolderRule, drive_letter_from_path};
+use crate::config::{
+    Algorithm, AppConfig, DriveConfig, drive_letter_from_path, normalize_path_key, path_is_within,
+};
 use crate::disk_info::{DiskSpaceSnapshot, drive_root, query_disk_space};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,9 @@ pub struct FolderTask {
     pub name: String,
     pub mode: CompactMode,
     pub force: bool,
+    /// `false` compacta só os arquivos soltos de `path` (sem `/S`): usado quando a pasta é
+    /// expandida em volta de uma regra `[[folders]]` aninhada.
+    pub recursive: bool,
 }
 
 impl FolderTask {
@@ -37,26 +42,29 @@ impl FolderTask {
     pub fn compact_args(&self) -> Vec<String> {
         match self.mode {
             CompactMode::StandardExe(alg) => {
-                let mut args = vec![
-                    "/C".to_owned(),
-                    "/S".to_owned(),
+                let mut args = vec!["/C".to_owned()];
+                if self.recursive {
+                    args.push("/S".to_owned());
+                }
+                args.extend([
                     "/A".to_owned(),
                     "/I".to_owned(),
                     format!("/EXE:{}", alg.as_compact_arg()),
-                ];
+                ]);
                 if self.force {
                     args.push("/F".to_owned());
                 }
                 args
             }
             CompactMode::CompactOs => vec!["/CompactOS:always".to_owned()],
-            CompactMode::UncompressExe => vec![
-                "/U".to_owned(),
-                "/S".to_owned(),
-                "/A".to_owned(),
-                "/I".to_owned(),
-                "/EXE".to_owned(),
-            ],
+            CompactMode::UncompressExe => {
+                let mut args = vec!["/U".to_owned()];
+                if self.recursive {
+                    args.push("/S".to_owned());
+                }
+                args.extend(["/A".to_owned(), "/I".to_owned(), "/EXE".to_owned()]);
+                args
+            }
         }
     }
 
@@ -98,10 +106,13 @@ pub struct DrivePlan {
     pub skipped_excluded: Vec<String>,
     pub skipped_reparse: Vec<String>,
     pub skipped_inaccessible: Vec<(String, String)>,
+    /// Problemas de configuração encontrados ao montar o plano (ex.: regra `[[folders]]` para
+    /// pasta inexistente ou excluída), mostrados no dry-run, no modo texto e no log do disco.
+    pub warnings: Vec<String>,
 }
 
 /// Parsed exclusion rules for a single drive/root.
-struct ExcludeMatcher {
+pub(crate) struct ExcludeMatcher {
     /// Single-segment names (e.g. `"$recycle.bin"`, `"windows"`) matched at root level or anywhere if global.
     global_names: HashSet<String>,
     /// Normalized relative paths from drive root (e.g. `"windows"`, `"program files\\windows defender"`).
@@ -109,7 +120,11 @@ struct ExcludeMatcher {
 }
 
 impl ExcludeMatcher {
-    fn new(global_excludes: &[String], drive_excludes: &[String], root_path: &Path) -> Self {
+    pub(crate) fn new(
+        global_excludes: &[String],
+        drive_excludes: &[String],
+        root_path: &Path,
+    ) -> Self {
         let root_prefix = normalize_sep(&root_path.to_string_lossy());
         let mut global_names = HashSet::new();
         let mut rel_paths = HashSet::new();
@@ -139,25 +154,22 @@ impl ExcludeMatcher {
     }
 
     /// Returns `true` if `rel_path` (normalized lowercase relative to drive root) is excluded directly.
-    fn is_excluded(&self, rel_path: &str, name_lower: &str) -> bool {
+    pub(crate) fn is_excluded(&self, rel_path: &str, name_lower: &str) -> bool {
         self.global_names.contains(name_lower) || self.rel_paths.contains(rel_path)
     }
 
     /// Returns `true` if any exclusion targets a strict descendant inside `rel_path`.
-    fn has_excluded_descendant(&self, rel_path: &str) -> bool {
+    pub(crate) fn has_excluded_descendant(&self, rel_path: &str) -> bool {
         let prefix = format!("{rel_path}\\");
         self.rel_paths.iter().any(|p| p.starts_with(&prefix))
     }
 }
 
 fn normalize_sep(raw: &str) -> String {
-    raw.trim()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
+    normalize_path_key(raw)
 }
 
-fn normalize_exclude_entry(raw: &str, root_prefix: &str) -> String {
+pub(crate) fn normalize_exclude_entry(raw: &str, root_prefix: &str) -> String {
     let mut norm = normalize_sep(raw);
     if !root_prefix.is_empty() {
         let with_slash = format!("{root_prefix}\\");
@@ -180,59 +192,46 @@ pub fn discover_drive_plan(
     let root = drive_root(letter);
     let label = format!("{letter}:");
 
-    let mut plan = discover_directory_plan(
+    let root_key = normalize_path_key(&root.to_string_lossy());
+    let rules: Vec<RelRule> = app_cfg
+        .folders
+        .iter()
+        .filter(|rule| drive_letter_from_path(&rule.path) == Some(letter))
+        .map(|rule| RelRule {
+            rel: normalize_exclude_entry(&rule.path.to_string_lossy(), &root_key),
+            shown: rule.path.display().to_string(),
+            algorithm: rule.algorithm,
+            matched: false,
+        })
+        .collect();
+
+    Ok(discover_directory_plan(
         label,
         root,
-        drive_cfg.algorithm,
-        &drive_cfg.excludes,
+        PlanRules {
+            algorithm: drive_cfg.algorithm,
+            excludes: &drive_cfg.excludes,
+            folder_rules: rules,
+        },
         app_cfg,
         force,
         letter == 'C',
-    );
-
-    if plan.available {
-        append_custom_folder_rules(&mut plan, letter, &app_cfg.folders, force);
-    }
-
-    Ok(plan)
+    ))
 }
 
-fn append_custom_folder_rules(
-    plan: &mut DrivePlan,
-    drive_letter: char,
-    rules: &[FolderRule],
-    force: bool,
-) {
-    for rule in rules {
-        if drive_letter_from_path(&rule.path) != Some(drive_letter) {
-            continue;
-        }
-        if !rule.path.is_dir() {
-            continue;
-        }
-        let rule_norm = normalize_sep(&rule.path.to_string_lossy());
+/// Regras de um disco (ou pasta-alvo) para a varredura: algoritmo base, exclusões e `[[folders]]`.
+struct PlanRules<'a> {
+    algorithm: Algorithm,
+    excludes: &'a [String],
+    folder_rules: Vec<RelRule>,
+}
 
-        if let Some(existing) = plan
-            .tasks
-            .iter_mut()
-            .find(|t| normalize_sep(&t.path.to_string_lossy()) == rule_norm)
-        {
-            existing.mode = CompactMode::StandardExe(rule.algorithm);
-        } else {
-            let name = rule
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map_or_else(|| rule.path.display().to_string(), ToOwned::to_owned);
-            plan.tasks.push(FolderTask {
-                drive_label: plan.label.clone(),
-                path: rule.path.clone(),
-                name,
-                mode: CompactMode::StandardExe(rule.algorithm),
-                force,
-            });
-        }
-    }
+/// Regra `[[folders]]` do disco, com o caminho relativo à raiz (`""` = a própria raiz).
+struct RelRule {
+    rel: String,
+    shown: String,
+    algorithm: Algorithm,
+    matched: bool,
 }
 
 /// Builds per-drive plans to uncompress (`compact /U /S /A /I /EXE`) every existing folder
@@ -292,6 +291,7 @@ pub fn discover_excluded_uncompress_plans(
                 name: trimmed.to_owned(),
                 mode: CompactMode::UncompressExe,
                 force: false,
+                recursive: true,
             });
         }
 
@@ -310,6 +310,7 @@ pub fn discover_excluded_uncompress_plans(
             skipped_excluded: Vec::new(),
             skipped_reparse,
             skipped_inaccessible: Vec::new(),
+            warnings: Vec::new(),
         });
     }
 
@@ -335,6 +336,7 @@ pub fn discover_single_folder_plan(folder: &Path, algorithm: Algorithm, force: b
             name,
             mode: CompactMode::StandardExe(algorithm),
             force,
+            recursive: true,
         }]
     } else {
         Vec::new()
@@ -350,6 +352,7 @@ pub fn discover_single_folder_plan(folder: &Path, algorithm: Algorithm, force: b
         skipped_excluded: Vec::new(),
         skipped_reparse: Vec::new(),
         skipped_inaccessible: Vec::new(),
+        warnings: Vec::new(),
     }
 }
 
@@ -368,8 +371,11 @@ pub fn discover_target_dir_plan(
     discover_directory_plan(
         label,
         target_dir.to_path_buf(),
-        algorithm,
-        &[],
+        PlanRules {
+            algorithm,
+            excludes: &[],
+            folder_rules: Vec::new(),
+        },
         app_cfg,
         force,
         false,
@@ -378,9 +384,9 @@ pub fn discover_target_dir_plan(
 
 struct WalkCtx<'a> {
     label: &'a str,
-    algorithm: Algorithm,
     app_cfg: &'a AppConfig,
     matcher: &'a ExcludeMatcher,
+    rules: Vec<RelRule>,
     force: bool,
     is_system_drive_c: bool,
     tasks: Vec<FolderTask>,
@@ -392,12 +398,16 @@ struct WalkCtx<'a> {
 fn discover_directory_plan(
     label: String,
     root_path: PathBuf,
-    algorithm: Algorithm,
-    drive_excludes: &[String],
+    rules: PlanRules<'_>,
     app_cfg: &AppConfig,
     force: bool,
     is_system_drive_c: bool,
 ) -> DrivePlan {
+    let PlanRules {
+        algorithm,
+        excludes,
+        folder_rules: mut rules,
+    } = rules;
     if !root_path.is_dir() {
         return DrivePlan {
             label,
@@ -409,17 +419,25 @@ fn discover_directory_plan(
             skipped_excluded: Vec::new(),
             skipped_reparse: Vec::new(),
             skipped_inaccessible: Vec::new(),
+            warnings: Vec::new(),
         };
     }
 
     let initial_space = query_disk_space(&root_path);
-    let matcher = ExcludeMatcher::new(&app_cfg.global_excludes, drive_excludes, &root_path);
+    let matcher = ExcludeMatcher::new(&app_cfg.global_excludes, excludes, &root_path);
+
+    // Uma regra para a própria raiz troca o algoritmo base do disco.
+    let mut base_algorithm = algorithm;
+    for rule in rules.iter_mut().filter(|r| r.rel.is_empty()) {
+        base_algorithm = rule.algorithm;
+        rule.matched = true;
+    }
 
     let mut ctx = WalkCtx {
         label: &label,
-        algorithm,
         app_cfg,
         matcher: &matcher,
+        rules,
         force,
         is_system_drive_c,
         tasks: Vec::new(),
@@ -428,15 +446,22 @@ fn discover_directory_plan(
         skipped_inaccessible: Vec::new(),
     };
 
-    collect_level(&root_path, "", &mut ctx);
+    collect_level(&root_path, "", base_algorithm, &mut ctx);
 
     let WalkCtx {
+        rules,
         mut tasks,
         mut skipped_excluded,
         mut skipped_reparse,
         skipped_inaccessible,
         ..
     } = ctx;
+
+    let warnings = rules
+        .iter()
+        .filter(|rule| !rule.matched)
+        .map(|rule| unmatched_rule_warning(rule, &root_path))
+        .collect();
 
     tasks.sort_by(|a, b| {
         a.name
@@ -456,10 +481,25 @@ fn discover_directory_plan(
         skipped_excluded,
         skipped_reparse,
         skipped_inaccessible,
+        warnings,
     }
 }
 
-fn collect_level(dir: &Path, rel_prefix: &str, ctx: &mut WalkCtx<'_>) {
+fn unmatched_rule_warning(rule: &RelRule, root_path: &Path) -> String {
+    if root_path.join(&rule.rel).is_dir() {
+        format!(
+            "Regra [[folders]] ignorada: {} fica em pasta excluída, junction ou pasta inacessível.",
+            rule.shown
+        )
+    } else {
+        format!(
+            "Regra [[folders]] ignorada: {} não existe (ou não é uma pasta).",
+            rule.shown
+        )
+    }
+}
+
+fn collect_level(dir: &Path, rel_prefix: &str, algorithm: Algorithm, ctx: &mut WalkCtx<'_>) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(err) => {
@@ -514,10 +554,37 @@ fn collect_level(dir: &Path, rel_prefix: &str, ctx: &mut WalkCtx<'_>) {
             continue;
         }
 
+        // A `[[folders]]` rule for this exact folder overrides the inherited algorithm.
+        let mut entry_algorithm = algorithm;
+        for rule in ctx.rules.iter_mut().filter(|r| r.rel == rel_lower) {
+            entry_algorithm = rule.algorithm;
+            rule.matched = true;
+        }
+
         // If a nested subfolder inside this directory is excluded (e.g. `Program Files\Windows Defender`),
         // expand this directory instead of compacting it monolithically.
         if ctx.matcher.has_excluded_descendant(&rel_lower) {
-            collect_level(&path, &rel_display, ctx);
+            collect_level(&path, &rel_display, entry_algorithm, ctx);
+            continue;
+        }
+
+        // A `[[folders]]` rule deeper inside also splits this folder: its own files go in a
+        // non-recursive task and each subfolder is planned on its own, so a parent `/S` run
+        // neither overwrites the inner rule's algorithm (`/F`) nor makes it a no-op (no `/F`).
+        if ctx
+            .rules
+            .iter()
+            .any(|r| r.rel != rel_lower && path_is_within(&r.rel, &rel_lower))
+        {
+            ctx.tasks.push(FolderTask {
+                drive_label: ctx.label.to_owned(),
+                path: path.clone(),
+                name: format!("{rel_display} (arquivos da pasta)"),
+                mode: CompactMode::StandardExe(entry_algorithm),
+                force: ctx.force,
+                recursive: false,
+            });
+            collect_level(&path, &rel_display, entry_algorithm, ctx);
             continue;
         }
 
@@ -527,7 +594,7 @@ fn collect_level(dir: &Path, rel_prefix: &str, ctx: &mut WalkCtx<'_>) {
         {
             CompactMode::CompactOs
         } else {
-            CompactMode::StandardExe(ctx.algorithm)
+            CompactMode::StandardExe(entry_algorithm)
         };
 
         ctx.tasks.push(FolderTask {
@@ -536,6 +603,7 @@ fn collect_level(dir: &Path, rel_prefix: &str, ctx: &mut WalkCtx<'_>) {
             name: rel_display,
             mode,
             force: ctx.force,
+            recursive: true,
         });
     }
 }
@@ -642,19 +710,14 @@ mod tests {
         .unwrap();
         fs::create_dir_all(base.join("Games")).unwrap();
 
-        let cfg = AppConfig::default();
-        let plan = discover_directory_plan(
-            "TEST:".to_owned(),
-            base.clone(),
-            Algorithm::Xpress4k,
+        let plan = plan_for(
+            &base,
             &[
-                "Windows".to_owned(),
-                r"Program Files\Windows Defender".to_owned(),
-                r"Program Files\Common Files\System".to_owned(),
+                "Windows",
+                r"Program Files\Windows Defender",
+                r"Program Files\Common Files\System",
             ],
-            &cfg,
-            false,
-            false,
+            Vec::new(),
         );
         let _ = fs::remove_dir_all(&base);
 
@@ -678,6 +741,133 @@ mod tests {
         );
     }
 
+    fn rel_rule(rel: &str, algorithm: Algorithm) -> RelRule {
+        RelRule {
+            rel: rel.to_ascii_lowercase(),
+            shown: rel.to_owned(),
+            algorithm,
+            matched: false,
+        }
+    }
+
+    fn plan_for(base: &Path, excludes: &[&str], rules: Vec<RelRule>) -> DrivePlan {
+        let excludes: Vec<String> = excludes.iter().map(|e| (*e).to_owned()).collect();
+        discover_directory_plan(
+            "TEST:".to_owned(),
+            base.to_path_buf(),
+            PlanRules {
+                algorithm: Algorithm::Xpress4k,
+                excludes: &excludes,
+                folder_rules: rules,
+            },
+            &AppConfig::default(),
+            false,
+            false,
+        )
+    }
+
+    fn summarize(plan: &DrivePlan) -> Vec<(String, CompactMode, bool)> {
+        plan.tasks
+            .iter()
+            .map(|t| (t.name.clone(), t.mode, t.recursive))
+            .collect()
+    }
+
+    #[test]
+    fn folder_rules_set_algorithm_and_nested_rule_splits_its_parent() {
+        let base = std::env::temp_dir().join(format!("compact_rules_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for dir in [
+            r"Users\Demo",
+            r"Programs\Editor",
+            r"SteamGames\Jogo\Shaders",
+            r"SteamGames\Jogo\Data",
+            r"SteamGames\Outro",
+        ] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+        }
+
+        let plan = plan_for(
+            &base,
+            &[],
+            vec![
+                rel_rule("Programs", Algorithm::Lzx),
+                rel_rule("SteamGames", Algorithm::Lzx),
+                rel_rule(r"SteamGames\Jogo\Shaders", Algorithm::Xpress8k),
+            ],
+        );
+        let _ = fs::remove_dir_all(&base);
+
+        let lzx = CompactMode::StandardExe(Algorithm::Lzx);
+        assert_eq!(
+            summarize(&plan),
+            vec![
+                ("Programs".to_owned(), lzx, true),
+                ("SteamGames (arquivos da pasta)".to_owned(), lzx, false),
+                (
+                    r"SteamGames\Jogo (arquivos da pasta)".to_owned(),
+                    lzx,
+                    false
+                ),
+                (r"SteamGames\Jogo\Data".to_owned(), lzx, true),
+                (
+                    r"SteamGames\Jogo\Shaders".to_owned(),
+                    CompactMode::StandardExe(Algorithm::Xpress8k),
+                    true
+                ),
+                (r"SteamGames\Outro".to_owned(), lzx, true),
+                (
+                    "Users".to_owned(),
+                    CompactMode::StandardExe(Algorithm::Xpress4k),
+                    true
+                ),
+            ]
+        );
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    }
+
+    #[test]
+    fn unmatched_folder_rules_become_warnings_and_exclusion_wins() {
+        let base = std::env::temp_dir().join(format!("compact_warn_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(r"Windows\Temp")).unwrap();
+        fs::create_dir_all(base.join("Games")).unwrap();
+
+        let plan = plan_for(
+            &base,
+            &["Windows"],
+            vec![
+                rel_rule("NaoExiste", Algorithm::Lzx),
+                rel_rule(r"Windows\Temp", Algorithm::Lzx),
+            ],
+        );
+        let _ = fs::remove_dir_all(&base);
+
+        let names: Vec<&str> = plan.tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["Games"]);
+        assert_eq!(plan.warnings.len(), 2, "{:?}", plan.warnings);
+        assert!(plan.warnings[0].contains("NaoExiste") && plan.warnings[0].contains("não existe"));
+        assert!(
+            plan.warnings[1].contains(r"Windows\Temp") && plan.warnings[1].contains("excluída")
+        );
+    }
+
+    #[test]
+    fn non_recursive_task_omits_slash_s() {
+        let task = FolderTask {
+            drive_label: "C:".to_owned(),
+            path: PathBuf::from(r"C:\SteamGames"),
+            name: "SteamGames (arquivos da pasta)".to_owned(),
+            mode: CompactMode::StandardExe(Algorithm::Lzx),
+            force: true,
+            recursive: false,
+        };
+        assert_eq!(
+            task.compact_args(),
+            vec!["/C", "/A", "/I", "/EXE:LZX", "/F"]
+        );
+    }
+
     #[test]
     fn standard_task_builds_exact_compact_args() {
         let task = FolderTask {
@@ -686,6 +876,7 @@ mod tests {
             name: "Users".to_owned(),
             mode: CompactMode::StandardExe(Algorithm::Xpress4k),
             force: false,
+            recursive: true,
         };
         assert_eq!(
             task.compact_args(),
@@ -701,6 +892,7 @@ mod tests {
             name: "Backups".to_owned(),
             mode: CompactMode::StandardExe(Algorithm::Lzx),
             force: true,
+            recursive: true,
         };
         assert_eq!(
             task.compact_args(),

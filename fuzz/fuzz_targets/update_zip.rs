@@ -2,4 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| compact_runner::fuzz_api::update_zip(data));
+fuzz_target!(
+    init: compact_runner::fuzz_api::install_crash_hook(),
+    |data: &[u8]| compact_runner::fuzz_api::update_zip(data)
+);

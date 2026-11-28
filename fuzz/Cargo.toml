@@ -60,3 +60,10 @@ path = "fuzz_targets/printable_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "path_rules"
+path = "fuzz_targets/path_rules.rs"
+test = false
+doc = false
+bench = false

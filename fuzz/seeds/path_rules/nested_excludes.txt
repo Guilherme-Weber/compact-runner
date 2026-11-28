@@ -1,0 +1,4 @@
+Windows
+Program Files\Windows Defender
+Program Files\Common Files\System
+ProgramData\Microsoft

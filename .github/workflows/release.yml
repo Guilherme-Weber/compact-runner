@@ -72,8 +72,11 @@ jobs:
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
+    # Ambiente `release`: regras de proteção (revisor, tags permitidas) configuráveis no GitHub
+    # antes do único job com permissão de escrita.
+    environment: release
     permissions:
-      contents: write
+      contents: write      # criar a release (rascunho)
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -246,6 +246,9 @@ fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elev
             space_info,
             plan.tasks.len()
         );
+        for warning in &plan.warnings {
+            println!("  AVISO: {warning}");
+        }
         if !plan.skipped_excluded.is_empty() {
             println!("  Excluídas: {}", plan.skipped_excluded.join(", "));
         }
@@ -294,6 +297,16 @@ async fn run_plain(
         drive_count,
         if elevated { "Sim" } else { "Não" },
     );
+
+    for plan in &plans {
+        for warning in &plan.warnings {
+            eprintln!(
+                "[{}] AVISO [{}] {warning}",
+                Local::now().format("%H:%M:%S"),
+                plan.label
+            );
+        }
+    }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<RunnerEvent>();
     let cancel = CancellationToken::new();
@@ -396,5 +409,101 @@ fn print_plain_event(ev: &RunnerEvent) {
         RunnerEvent::DriveStarted { .. }
         | RunnerEvent::FolderDirCount { .. }
         | RunnerEvent::FolderProgress { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use clap::{CommandFactory, Parser};
+
+    use super::*;
+    use crate::config::Algorithm;
+    use crate::discovery::CompactMode;
+
+    fn args(list: &[&str]) -> CliArgs {
+        CliArgs::try_parse_from(std::iter::once("compact-runner").chain(list.iter().copied()))
+            .unwrap()
+    }
+
+    /// Config com um único disco que não existe nesta máquina (nenhum teste varre disco real).
+    fn cfg_only(letter: char) -> AppConfig {
+        toml::from_str(&format!(
+            "[[drives]]\nletter = \"{letter}\"\nalgorithm = \"LZX\"\nexcludes = [\"Windows\"]\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn cli_definition_is_consistent_and_parses_lists_and_aliases() {
+        CliArgs::command().debug_assert();
+        let a = args(&["--drives", "c,D:", "--algorithm", "lzx", "-n", "--force"]);
+        assert_eq!(
+            a.drives.as_deref(),
+            Some(&["c".to_owned(), "D:".to_owned()][..])
+        );
+        assert_eq!(a.algorithm, Algorithm::Lzx);
+        assert!(a.dry_run && a.force);
+        assert_eq!(args(&[]).algorithm, Algorithm::Xpress4k);
+        assert!(CliArgs::try_parse_from(["compact-runner", "--algorithm", "zip"]).is_err());
+    }
+
+    #[test]
+    fn build_plans_rejects_unknown_or_invalid_drive_filters() {
+        let cfg = cfg_only('Y');
+        let err = build_plans(&args(&["--drives", "Z"]), &cfg).unwrap_err();
+        assert!(err.to_string().contains("Z:"), "{err}");
+        assert!(build_plans(&args(&["--drives", "12"]), &cfg).is_err());
+        // Descompactar com filtro sem disco correspondente só resulta em plano vazio.
+        let plans = build_plans(&args(&["--uncompact-excluded", "--drives", "Z"]), &cfg).unwrap();
+        assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn build_plans_marks_missing_drive_unavailable() {
+        if Path::new(r"Y:\").exists() {
+            return;
+        }
+        let plans = build_plans(&args(&["--drives", "y"]), &cfg_only('Y')).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].label, "Y:");
+        assert!(!plans[0].available);
+        assert!(plans[0].tasks.is_empty());
+    }
+
+    #[test]
+    fn build_plans_target_dir_uses_cli_algorithm_and_force() {
+        let cfg = cfg_only('Y');
+        let missing = std::env::temp_dir().join("compact_target_missing_dir_xyz");
+        let missing_arg = missing.to_string_lossy().into_owned();
+        assert!(build_plans(&args(&["--target-dir", &missing_arg]), &cfg).is_err());
+
+        let base = std::env::temp_dir().join(format!("compact_target_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("b")).unwrap();
+        fs::create_dir_all(base.join("a")).unwrap();
+        let base_arg = base.to_string_lossy().into_owned();
+        let plans = build_plans(
+            &args(&[
+                "--target-dir",
+                &base_arg,
+                "--algorithm",
+                "XPRESS16K",
+                "--force",
+            ]),
+            &cfg,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(plans.len(), 1);
+        let names: Vec<&str> = plans[0].tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"]);
+        for task in &plans[0].tasks {
+            assert_eq!(task.mode, CompactMode::StandardExe(Algorithm::Xpress16k));
+            assert!(task.force && task.recursive);
+        }
     }
 }

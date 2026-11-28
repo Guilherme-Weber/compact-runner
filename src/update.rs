@@ -49,8 +49,43 @@ pub struct ReleaseInfo {
 pub enum UpdateCheckOutcome {
     UpToDate,
     Available(ReleaseInfo),
-    Unavailable(String),
+    Unavailable(UpdateError),
 }
+
+/// Falha do auto-updater, classificada pela etapa em que ocorreu: a TUI mostra rede como
+/// "offline" e destaca pacote rejeitado ou falha de instalação (que antes também apareciam
+/// como "offline / sem release").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    /// Sem conexão, timeout, status HTTP, redirecionamento ou URL recusada (só HTTPS).
+    Network(String),
+    /// Resposta da API do GitHub ilegível ou release sem os dados exigidos.
+    Release(String),
+    /// Pacote baixado rejeitado: tamanho, SHA-256, ZIP ou executável inválido.
+    Integrity(String),
+    /// Falha local ao gravar ou trocar o executável.
+    Install(String),
+}
+
+impl UpdateError {
+    /// `true` para falhas que só significam "não deu para consultar agora".
+    pub const fn is_offline(&self) -> bool {
+        matches!(self, Self::Network(_) | Self::Release(_))
+    }
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Network(msg) => write!(f, "rede: {msg}"),
+            Self::Release(msg) => write!(f, "release: {msg}"),
+            Self::Integrity(msg) => write!(f, "pacote rejeitado: {msg}"),
+            Self::Install(msg) => write!(f, "instalação: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for UpdateError {}
 
 #[derive(Debug, Clone)]
 pub struct PendingRestart {
@@ -109,40 +144,49 @@ pub fn spawn_check(repo: String) -> oneshot::Receiver<UpdateCheckOutcome> {
 }
 
 /// Dispara download, verificação SHA-256 e troca atômica do executável via `oneshot`.
-pub fn spawn_apply(release: ReleaseInfo) -> oneshot::Receiver<Result<PendingRestart, String>> {
+pub fn spawn_apply(release: ReleaseInfo) -> oneshot::Receiver<Result<PendingRestart, UpdateError>> {
     let (tx, rx) = oneshot::channel();
     let _ = std::thread::Builder::new()
         .name("compact-runner-update-apply".into())
         .spawn(move || {
-            let res = std::panic::catch_unwind(|| apply_update(&release))
-                .unwrap_or_else(|_| Err("falha inesperada ao aplicar atualização".to_owned()));
+            let res = std::panic::catch_unwind(|| apply_update(&release)).unwrap_or_else(|_| {
+                Err(UpdateError::Install(
+                    "falha inesperada ao aplicar atualização".to_owned(),
+                ))
+            });
             let _ = tx.send(res);
         });
     rx
 }
 
-fn check_latest(repo: &str, current: &str) -> Result<Option<ReleaseInfo>, String> {
+// Os passos internos devolvem a mensagem em `String`; cada um pertence a uma única etapa, então
+// a categoria do `UpdateError` é dada aqui, na fronteira.
+fn check_latest(repo: &str, current: &str) -> Result<Option<ReleaseInfo>, UpdateError> {
     let repo = repo.trim().trim_matches('/');
     if repo.is_empty() || !repo.contains('/') {
-        return Err("repositório de atualização não configurado".to_owned());
+        return Err(UpdateError::Release(
+            "repositório de atualização não configurado".to_owned(),
+        ));
     }
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let body = http_get(&url, MAX_API_JSON, CHECK_TIMEOUT, true)?;
-    let json =
-        std::str::from_utf8(&body).map_err(|_| "resposta inválida do GitHub (UTF-8)".to_owned())?;
-    parse_release_json(json, current)
+    let body = http_get(&url, MAX_API_JSON, CHECK_TIMEOUT, true).map_err(UpdateError::Network)?;
+    let json = std::str::from_utf8(&body)
+        .map_err(|_| UpdateError::Release("resposta inválida do GitHub (UTF-8)".to_owned()))?;
+    parse_release_json(json, current).map_err(UpdateError::Release)
 }
 
-fn apply_update(release: &ReleaseInfo) -> Result<PendingRestart, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("local do .exe desconhecido: {e}"))?;
+fn apply_update(release: &ReleaseInfo) -> Result<PendingRestart, UpdateError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| UpdateError::Install(format!("local do .exe desconhecido: {e}")))?;
     let dir = exe
         .parent()
-        .ok_or_else(|| "diretório do .exe desconhecido".to_owned())?;
+        .ok_or_else(|| UpdateError::Install("diretório do .exe desconhecido".to_owned()))?;
 
-    let zip_bytes = http_get(&release.zip_url, MAX_ZIP_BYTES, DOWNLOAD_TIMEOUT, false)?;
-    verify_sha256(&zip_bytes, release)?;
-    let new_exe_bytes = extract_exe_from_zip(&zip_bytes)?;
-    swap_executable(dir, &exe, &new_exe_bytes)?;
+    let zip_bytes = http_get(&release.zip_url, MAX_ZIP_BYTES, DOWNLOAD_TIMEOUT, false)
+        .map_err(UpdateError::Network)?;
+    verify_sha256(&zip_bytes, release).map_err(UpdateError::Integrity)?;
+    let new_exe_bytes = extract_exe_from_zip(&zip_bytes).map_err(UpdateError::Integrity)?;
+    swap_executable(dir, &exe, &new_exe_bytes).map_err(UpdateError::Install)?;
 
     Ok(PendingRestart { exe })
 }
@@ -562,6 +606,24 @@ mod tests {
         // Same or older version yields None
         assert!(parse_release_json(json, "0.2.0").unwrap().is_none());
         assert!(parse_release_json(json, "0.3.0").unwrap().is_none());
+    }
+
+    #[test]
+    fn update_errors_classify_stage_for_the_tui() {
+        assert!(UpdateError::Network("timeout".to_owned()).is_offline());
+        assert!(UpdateError::Release("release sem tag_name".to_owned()).is_offline());
+        let bad = UpdateError::Integrity("checksum SHA-256 não confere".to_owned());
+        assert!(!bad.is_offline());
+        assert_eq!(
+            bad.to_string(),
+            "pacote rejeitado: checksum SHA-256 não confere"
+        );
+        assert!(!UpdateError::Install("x".to_owned()).is_offline());
+        // Repositório vazio cai como release indisponível, sem tocar a rede.
+        assert!(matches!(
+            check_latest(" / ", "0.1.0"),
+            Err(UpdateError::Release(_))
+        ));
     }
 
     #[test]

@@ -11,12 +11,34 @@
 //! cargo +nightly fuzz run compact_output fuzz/corpus/compact_output fuzz/seeds/compact_output
 //! ```
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::config::{AppConfig, normalize_drive_letter};
+use crate::config::{
+    Algorithm, AppConfig, FolderRule, normalize_drive_letter, normalize_path_key, path_is_within,
+};
+use crate::discovery::{ExcludeMatcher, normalize_exclude_entry};
 use crate::elevation::printable;
 use crate::parser::{FolderParseAccumulator, ParsedLine, parse_localized_u64};
 use crate::update::{extract_exe_from_zip, parse_release_json, parse_version};
+
+/// Hook de panic dos alvos (`fuzz_target!(init: ...)`): no Windows o `std::process::abort` do
+/// hook padrão do `libfuzzer-sys` encerra via `__fastfail` (`STATUS_STACK_BUFFER_OVERRUN`), que
+/// o libFuzzer não intercepta, e a entrada que falhou se perde. O `abort()` da CRT levanta
+/// `SIGABRT`, que o libFuzzer trata gravando a entrada em `fuzz/artifacts/<alvo>/`.
+pub fn install_crash_hook() {
+    #[cfg(windows)]
+    {
+        unsafe extern "C" {
+            fn abort() -> !;
+        }
+        std::panic::set_hook(Box::new(|info| {
+            eprintln!("{info}");
+            // SAFETY: `abort` da CRT não recebe argumentos nem retorna; só levanta `SIGABRT`
+            // e encerra o processo.
+            unsafe { abort() }
+        }));
+    }
+}
 
 /// Saída do `compact.exe` (texto de processo filho, en-US/pt-BR), linha a linha.
 pub fn compact_output(data: &[u8]) {
@@ -111,6 +133,75 @@ pub fn config_toml(data: &[u8]) {
     }
 }
 
+/// Regras `[[folders]]` e exclusões, uma por linha (caminhos relativos a `C:\`).
+pub fn path_rules(data: &[u8]) {
+    const ALGS: [Algorithm; 4] = [
+        Algorithm::Xpress4k,
+        Algorithm::Xpress8k,
+        Algorithm::Xpress16k,
+        Algorithm::Lzx,
+    ];
+    let text = String::from_utf8_lossy(data);
+    let lines: Vec<&str> = text.lines().take(16).collect();
+
+    for line in &lines {
+        let key = normalize_path_key(line);
+        assert!(key.is_empty() || path_is_within(&key, &key));
+        assert!(!key.ends_with('\\'));
+    }
+
+    // Toda regra vale para a própria pasta e para um filho sintético (`#` não aparece nas
+    // regras, então nenhuma regra mais específica pode cobrir esse filho). O `#` sai antes do
+    // `trim`: `C:\x ` é a pasta `C:\x` (o Windows descarta espaço no fim do caminho), cujo filho
+    // é `C:\x\#filho`, não `C:\x \#filho`.
+    let folders = lines
+        .iter()
+        .zip(ALGS.iter().cycle())
+        .map(|(line, alg)| FolderRule {
+            path: PathBuf::from(format!(r"C:\{}", line.replace('#', "").trim())),
+            algorithm: *alg,
+        })
+        .collect();
+    let cfg = AppConfig {
+        folders,
+        ..AppConfig::default()
+    };
+    if cfg.validate().is_ok() {
+        for rule in &cfg.folders {
+            assert_eq!(cfg.algorithm_for_path(&rule.path), rule.algorithm);
+            assert_eq!(
+                cfg.algorithm_for_path(&rule.path.join("#filho")),
+                rule.algorithm,
+                "{}",
+                rule.path.display()
+            );
+        }
+    }
+
+    // Cada exclusão casa com ela mesma, e cada pasta-pai dela é expandida em volta.
+    let excludes: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+    let matcher = ExcludeMatcher::new(&[], &excludes, Path::new(r"C:\"));
+    for entry in &excludes {
+        let rel = normalize_exclude_entry(entry, "c:");
+        if rel.is_empty() {
+            continue;
+        }
+        let name = rel.rsplit('\\').next().unwrap_or(&rel);
+        assert!(matcher.is_excluded(&rel, name), "{rel:?}");
+        let mut current = rel.as_str();
+        while let Some((parent, _)) = current.rsplit_once('\\') {
+            if parent.is_empty() {
+                break;
+            }
+            assert!(
+                matcher.has_excluded_descendant(parent),
+                "{parent:?} de {rel:?}"
+            );
+            current = parent;
+        }
+    }
+}
+
 /// Sanitização de texto externo antes de ir para a TUI.
 pub fn printable_text(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
@@ -166,6 +257,11 @@ mod tests {
     #[test]
     fn fuzz_seeds_config_toml() {
         run_seeds("config_toml", config_toml);
+    }
+
+    #[test]
+    fn fuzz_seeds_path_rules() {
+        run_seeds("path_rules", path_rules);
     }
 
     #[test]

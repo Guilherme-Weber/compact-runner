@@ -247,6 +247,13 @@ pub fn format_bytes(bytes: u64) -> String {
     format_size(bytes, BINARY)
 }
 
+/// Variação do espaço livre (`after - before`), saturada nos limites de `i64` em vez de
+/// estourar no cast `u64 -> i64` (volumes acima de 8 EiB não existem, mas o cast não falha mudo).
+pub fn free_space_delta(before: u64, after: u64) -> i64 {
+    let delta = i128::from(after) - i128::from(before);
+    i64::try_from(delta).unwrap_or(if delta < 0 { i64::MIN } else { i64::MAX })
+}
+
 pub fn format_signed_bytes(delta: i64) -> String {
     if delta >= 0 {
         format!("+{}", format_size(delta as u64, BINARY))
@@ -264,5 +271,163 @@ pub fn format_duration(secs: f64) -> String {
         format!("{h:02}:{m:02}:{s:02}")
     } else {
         format!("{m:02}:{s:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn folder(name: &str, saved: u64) -> FolderReport {
+        FolderReport {
+            drive_label: "C:".to_owned(),
+            folder_name: name.to_owned(),
+            path: PathBuf::from(format!(r"C:\{name}")),
+            algorithm: "LZX".to_owned(),
+            files_compressed: 10,
+            directories_scanned: 2,
+            original_bytes: saved * 2,
+            compressed_bytes: saved,
+            saved_bytes: saved,
+            compression_ratio: 2.0,
+            error_count: 0,
+            duration_secs: 1.0,
+            status: FolderStatus::Completed,
+        }
+    }
+
+    fn drive(label: &str, folders: Vec<FolderReport>) -> DriveReport {
+        DriveReport {
+            label: label.to_owned(),
+            algorithm: "LZX".to_owned(),
+            available: true,
+            folders_planned: folders.len(),
+            folders_completed: folders.len(),
+            folders_failed: 0,
+            folders_cancelled: 0,
+            skipped_excluded: vec![],
+            skipped_reparse: vec![],
+            files_compressed: folders.iter().map(|f| f.files_compressed).sum(),
+            original_bytes: folders.iter().map(|f| f.original_bytes).sum(),
+            compressed_bytes: folders.iter().map(|f| f.compressed_bytes).sum(),
+            saved_bytes: folders.iter().map(|f| f.saved_bytes).sum(),
+            error_count: 1,
+            initial_space: None,
+            final_space: None,
+            volume_free_delta_bytes: Some(-2048),
+            duration_secs: 65.0,
+            folders,
+        }
+    }
+
+    fn report(drives: Vec<DriveReport>) -> FinalReport {
+        let at = Local.with_ymd_and_hms(2026, 11, 28, 10, 0, 0).unwrap();
+        FinalReport {
+            started_at: at,
+            finished_at: at,
+            total_duration_secs: 3661.0,
+            cancelled: false,
+            elevated: true,
+            drives,
+        }
+    }
+
+    #[test]
+    fn totals_and_ratio_sum_all_drives() {
+        let rep = report(vec![
+            drive("C:", vec![folder("A", 100), folder("B", 300)]),
+            drive("D:", vec![folder("C", 600)]),
+        ]);
+        assert_eq!(rep.total_saved_bytes(), 1000);
+        assert_eq!(rep.total_original_bytes(), 2000);
+        assert_eq!(rep.total_compressed_bytes(), 1000);
+        assert_eq!(rep.total_files_compressed(), 30);
+        assert_eq!(rep.total_errors(), 2);
+        assert_eq!(rep.total_folders_completed(), 3);
+        assert_eq!(rep.total_folders_planned(), 3);
+        assert!((rep.overall_ratio() - 2.0).abs() < f64::EPSILON);
+        // Nada compactado: taxa neutra em vez de divisão por zero.
+        assert!((report(vec![]).overall_ratio() - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn top_folders_skip_zero_savings_sort_descending_and_truncate() {
+        let rep = report(vec![
+            drive("C:", vec![folder("Pouco", 10), folder("Zero", 0)]),
+            drive("D:", vec![folder("Muito", 900), folder("Medio", 50)]),
+        ]);
+        let names: Vec<&str> = rep
+            .top_folders_by_savings(2)
+            .iter()
+            .map(|f| f.folder_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Muito", "Medio"]);
+        assert_eq!(rep.top_folders_by_savings(10).len(), 3);
+    }
+
+    #[test]
+    fn plain_text_shows_status_unavailable_drive_delta_and_top_list() {
+        let mut offline = drive("E:", vec![]);
+        offline.available = false;
+        let mut rep = report(vec![drive("C:", vec![folder("Jogos", 4096)]), offline]);
+
+        let text = rep.format_plain_text();
+        assert!(text.contains("(CONCLUÍDO)"));
+        assert!(text.contains("Duração: 01:01:01"));
+        assert!(text.contains("Pastas: 1/1"));
+        assert!(text.contains("-2 KiB"), "{text}");
+        assert!(text.contains("(unidade indisponível / não montada)"));
+        assert!(text.contains("TOP PASTAS"));
+        assert!(text.contains(r"C:\Jogos"));
+
+        rep.cancelled = true;
+        assert!(rep.format_plain_text().contains("CANCELADO PELO USUÁRIO"));
+    }
+
+    #[test]
+    fn export_writes_json_round_trip_or_plain_text_by_extension() {
+        let dir = std::env::temp_dir().join(format!("compact_report_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let rep = report(vec![drive("C:", vec![folder("Jogos", 4096)])]);
+
+        let json_path = dir.join("relatorio.JSON");
+        rep.export_to_file(&json_path).unwrap();
+        let back: FinalReport =
+            serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+        assert_eq!(back.total_saved_bytes(), 4096);
+        assert_eq!(back.drives[0].folders[0].status, FolderStatus::Completed);
+
+        let txt_path = dir.join("relatorio.txt");
+        rep.export_to_file(&txt_path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&txt_path).unwrap(),
+            rep.format_plain_text()
+        );
+
+        let err = rep.export_to_file(&dir.join("nao-existe").join("x.txt"));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn free_space_delta_saturates_instead_of_wrapping() {
+        assert_eq!(free_space_delta(100, 150), 50);
+        assert_eq!(free_space_delta(150, 100), -50);
+        assert_eq!(free_space_delta(0, u64::MAX), i64::MAX);
+        assert_eq!(free_space_delta(u64::MAX, 0), i64::MIN);
+    }
+
+    #[test]
+    fn signed_bytes_and_duration_formatting_edges() {
+        assert_eq!(format_signed_bytes(0), "+0 B");
+        assert_eq!(format_signed_bytes(-1024), "-1 KiB");
+        assert!(format_signed_bytes(i64::MIN).starts_with('-'));
+        assert_eq!(format_duration(59.9), "00:59");
+        assert_eq!(format_duration(3600.0), "01:00:00");
+        assert_eq!(format_duration(-5.0), "00:00");
+        assert_eq!(format_duration(f64::NAN), "00:00");
     }
 }

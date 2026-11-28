@@ -4,25 +4,42 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [0.1.2] - 2026-11-28
 
 ### Adicionado
 
-- Fuzzing com `cargo-fuzz` (libFuzzer + AddressSanitizer) em seis alvos: saída do `compact.exe`,
-  números localizados, JSON da API de releases, ZIP do auto-updater, `compact-runner.toml` e
-  sanitização de texto da TUI. Script `scripts/fuzz.ps1`, workflow semanal `fuzz.yml` e sementes
-  em `fuzz/seeds/` verificadas também pelo `cargo test`.
+- Fuzzing com `cargo-fuzz` (libFuzzer + AddressSanitizer) em sete alvos: saída do `compact.exe`,
+  números localizados, JSON da API de releases, ZIP do auto-updater, `compact-runner.toml`, regras
+  `[[folders]]` e exclusões, e sanitização de texto da TUI. Script `scripts/fuzz.ps1`, workflow
+  semanal `fuzz.yml` e sementes em `fuzz/seeds/` verificadas também pelo `cargo test`.
+- Avisos no dry-run, no modo texto e no log do disco para regras `[[folders]]` que não foram
+  aplicadas (pasta inexistente, excluída, dentro de junction ou inacessível).
+- Validação da configuração: caminho absoluto com letra de unidade e sem duplicatas em
+  `[[folders]]`, e `update_repo` no formato `dono/repositorio`.
+- `dependabot.yml` para as actions e ambiente `release` (só tags `v*`) no job que publica a release.
+- Testes do relatório final (texto e JSON), da montagem dos planos pela linha de comando e do menu.
 
 ### Alterado
 
 - `compact-runner.toml` padrão: `C:\Modding`, `C:\Programs` e `C:\SteamGames` compactadas em LZX
   por regras `[[folders]]` (saíram das exclusões do `C:`); o restante do `C:` segue em XPRESS4K.
+- Regras `[[folders]]` valem também para as subpastas, e a mais específica vence (antes só o
+  caminho exato casava, e a opção `[2]` usava o algoritmo do disco numa subpasta de uma pasta LZX).
+- Uma regra dentro de outra pasta do plano divide a pasta-pai: os arquivos soltos dela viram uma
+  tarefa sem `/S` e cada subpasta é planejada separadamente. Antes a regra entrava no fim da fila e
+  não fazia efeito, porque a pasta-pai já tinha compactado tudo com o algoritmo dela.
+- Chaves desconhecidas no `compact-runner.toml` são rejeitadas com erro. Antes um erro de digitação
+  como `exludes` era ignorado e deixava as exclusões vazias, colocando `C:\Windows` na fila.
+- Falha de integridade ou de instalação na atualização aparece no cabeçalho do menu como
+  "atualização falhou", em vez de "offline / sem release".
 
 ### Corrigido
 
 - Linha de taxa de compressão com número gigante não vira mais taxa infinita (`inf`) no relatório.
 - Extração do executável no auto-updater limita a memória reservada e lida a 64 MiB, em vez de
   confiar no tamanho declarado no cabeçalho do ZIP (o fuzz achou uma alocação de 4 GB).
+- Variação do espaço livre no relatório é calculada sem estouro no cast `u64 -> i64`.
+- Falhas por panic nos alvos de fuzz passam a gravar a entrada em `fuzz/artifacts/` no Windows.
 
 ## [0.1.1] - 2026-11-28
 

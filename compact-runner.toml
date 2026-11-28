@@ -99,8 +99,9 @@ letter = "F"
 algorithm = "LZX"
 excludes = []
 
-# Regras específicas por pasta: trocam o algoritmo do disco para a pasta indicada
-# (ou acrescentam a pasta à fila, se ela não estiver no plano do disco).
+# Regras específicas por pasta: trocam o algoritmo do disco para a pasta indicada e todas as
+# subpastas dela (entre regras aninhadas, a mais específica vence). Pastas em `excludes`
+# continuam excluídas; uma regra que não puder ser aplicada gera aviso no log do disco.
 [[folders]]
 path = "C:\\Modding"
 algorithm = "LZX"

@@ -10,7 +10,8 @@ Ao abrir, o programa lê (ou cria automaticamente, se não existir) `compact-run
 - **`C:\Modding`, `C:\Programs` e `C:\SteamGames`**: `compact /C /S /A /I /EXE:LZX`, por regras `[[folders]]`.
 - **Discos `D:`, `E:`, `F:`**: `compact /C /S /A /I /EXE:LZX` (excluindo `D:\WindowsApps` e `D:\Program Files\ModifiableWindowsApps`).
 - **`scripts/uncompact-excluded.ps1`**: lê o `compact-runner.toml` e descompacta (`compact /U /S /A /I /Q /EXE`) todas as pastas marcadas em `excludes` para alinhar o disco com a configuração (`-DryRun` para simular antes).
-- **`[[folders]]`** (opcional): permite definir regras de algoritmo para pastas específicas.
+- **`[[folders]]`** (opcional): define o algoritmo de uma pasta e de todas as subpastas dela; entre regras aninhadas, a mais específica vence. Uma regra dentro de outra pasta do plano divide essa pasta-pai: os arquivos soltos dela viram uma tarefa sem `/S` e cada subpasta é compactada separadamente, para que a regra interna não seja sobrescrita nem ignorada. Regras para pastas inexistentes, excluídas ou dentro de junctions geram aviso no dry-run e no log do disco (as exclusões sempre prevalecem).
+- **Validação**: chaves desconhecidas no arquivo (por exemplo, `exludes` digitado errado) interrompem a execução com erro, em vez de serem ignoradas; regras `[[folders]]` precisam de caminho absoluto com letra de unidade e não podem se repetir, e `update_repo` precisa estar no formato `dono/repositorio`.
 - **`auto_update` / `update_repo`**: verifica automaticamente novas releases no GitHub logo ao abrir (download HTTPS via WinHTTP, conferência obrigatória de SHA-256 e troca atômica preservando o `compact-runner.toml`).
 
 ## Fluxo ao abrir (`.\compact-runner.exe`)
@@ -44,11 +45,13 @@ O executável `compact-runner.exe` inclui manifesto UAC (`requireAdministrator`)
 ### Fuzzing
 
 Os parsers de dados externos são testados com `cargo-fuzz` (libFuzzer com AddressSanitizer) em
-seis alvos: saída do `compact.exe` (`compact_output`), números com separador de milhar
+sete alvos: saída do `compact.exe` (`compact_output`), números com separador de milhar
 (`localized_number`), resposta da API de releases (`release_json`), pacote ZIP do auto-updater
-(`update_zip`), `compact-runner.toml` (`config_toml`) e sanitização de texto da TUI
-(`printable_text`). As invariantes ficam em `src/fuzz_api.rs`, e as sementes versionadas em
-`fuzz/seeds/` também rodam no `cargo test`, servindo de regressão para cada falha encontrada.
+(`update_zip`), `compact-runner.toml` (`config_toml`), regras `[[folders]]` e exclusões
+(`path_rules`) e sanitização de texto da TUI (`printable_text`). As invariantes ficam em
+`src/fuzz_api.rs`, e as sementes versionadas em `fuzz/seeds/` também rodam no `cargo test`,
+servindo de regressão para cada falha encontrada. No Windows, os alvos instalam um hook de panic
+que encerra pelo `abort()` da CRT: assim o libFuzzer intercepta a falha e grava a entrada.
 
 ```powershell
 # Pré-requisitos (uma vez): o nightly fixado em fuzz/rust-toolchain.toml e o cargo-fuzz

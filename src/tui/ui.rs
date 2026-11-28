@@ -772,10 +772,12 @@ mod tests {
                         name: "FolderA".to_owned(),
                         mode: CompactMode::StandardExe(alg),
                         force: false,
+                        recursive: true,
                     }],
                     skipped_excluded: vec![],
                     skipped_reparse: vec![],
                     skipped_inaccessible: vec![],
+                    warnings: vec![],
                 }
             })
             .collect::<Vec<_>>();

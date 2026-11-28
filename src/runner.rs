@@ -13,7 +13,7 @@ use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_
 use crate::disk_info::{DiskSpaceSnapshot, query_disk_space};
 use crate::elevation::{ChildJobObject, printable};
 use crate::parser::{FolderParseAccumulator, ParsedLine};
-use crate::report::{DriveReport, FolderReport, FolderStatus};
+use crate::report::{DriveReport, FolderReport, FolderStatus, free_space_delta};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -193,7 +193,7 @@ async fn run_drive_worker(
 
     let final_space: Option<DiskSpaceSnapshot> = query_disk_space(&plan.root_path);
     let volume_free_delta_bytes = match (plan.initial_space, final_space) {
-        (Some(init), Some(fin)) => Some(fin.free_bytes as i64 - init.free_bytes as i64),
+        (Some(init), Some(fin)) => Some(free_space_delta(init.free_bytes, fin.free_bytes)),
         _ => None,
     };
 
@@ -243,10 +243,19 @@ async fn run_single_folder(
 
     // Count subdirectories concurrently so compact.exe starts immediately with zero delay.
     let count_cancel = cancel.child_token();
-    let counter_handle = if matches!(
+    let walks_tree = matches!(
         task.mode,
         CompactMode::StandardExe(_) | CompactMode::UncompressExe
-    ) {
+    );
+    if walks_tree && !task.recursive {
+        // Sem `/S` o compact.exe só passa pela própria pasta.
+        let _ = tx.send(RunnerEvent::FolderDirCount {
+            drive_idx,
+            dirs_total: 1,
+            counting_done: true,
+        });
+    }
+    let counter_handle = if walks_tree && task.recursive {
         let count_path = task.path.clone();
         let count_tx = tx.clone();
         let token = count_cancel.clone();

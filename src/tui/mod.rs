@@ -434,6 +434,7 @@ mod tests {
                 skipped_excluded: vec![],
                 skipped_reparse: vec![],
                 skipped_inaccessible: vec![],
+                warnings: vec![],
             })
             .collect::<Vec<_>>();
         AppState::new(&plans, true, "default")

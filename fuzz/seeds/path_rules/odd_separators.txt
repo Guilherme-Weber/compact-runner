@@ -1,0 +1,4 @@
+c:/Jogos/
+\\?\C:\Jogos\Mods
+Jogos\\Duplo\\
+  Espacos no fim  
