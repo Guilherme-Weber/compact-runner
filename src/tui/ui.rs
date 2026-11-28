@@ -104,83 +104,79 @@ fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppStat
         return;
     }
 
+    // Discos que já terminaram saem da grade; só os que ainda rodam ocupam espaço.
+    let visible = state.visible_drive_indices();
+    let focused = if visible.contains(&state.focused_drive) {
+        state.focused_drive
+    } else {
+        visible[0]
+    };
+    let spinner = state.spinner_char();
+
     // Single-pane fallback for narrow terminals (<80 cols) or explicit zoom (`z`)
-    if state.zoomed || area.width < NARROW_WIDTH || state.drives.len() == 1 {
-        let [tabs_area, box_area] = if state.drives.len() > 1 {
+    if state.zoomed || area.width < NARROW_WIDTH || visible.len() == 1 {
+        let [tabs_area, box_area] = if visible.len() > 1 {
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area)
         } else {
             [Rect::default(), area]
         };
 
-        if state.drives.len() > 1 {
-            render_pane_tab_strip(frame, tabs_area, state);
+        if visible.len() > 1 {
+            render_pane_tab_strip(frame, tabs_area, state, &visible, focused);
         }
 
-        let idx = state.focused_drive.min(state.drives.len() - 1);
-        state.drive_rects.push((idx, box_area));
+        state.drive_rects.push((focused, box_area));
         render_single_drive_log_box(
             frame,
             box_area,
-            idx,
-            &state.drives[idx],
+            focused,
+            &state.drives[focused],
             true,
-            state.spinner_char(),
+            spinner,
         );
         return;
     }
 
     // Wide / Standard multi-box grid: 2 columns x ceil(N/2) rows (4 drives => 2x2)
-    let drive_count = state.drives.len();
-    let grid_rows = drive_count.div_ceil(2);
+    let grid_rows = visible.len().div_ceil(2);
     let row_constraints = vec![Constraint::Fill(1); grid_rows];
     let rows = Layout::vertical(row_constraints).split(area);
-    let spinner = state.spinner_char();
 
-    for (row_idx, row_rect) in rows.iter().enumerate() {
-        let left_idx = row_idx * 2;
-        let right_idx = left_idx + 1;
-
-        if right_idx < drive_count {
-            let [left_rect, right_rect] =
-                Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(*row_rect);
-            state.drive_rects.push((left_idx, left_rect));
-            state.drive_rects.push((right_idx, right_rect));
+    for (row_rect, pair) in rows.iter().zip(visible.chunks(2)) {
+        let rects: Vec<Rect> = if pair.len() == 2 {
+            Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
+                .split(*row_rect)
+                .to_vec()
+        } else {
+            vec![*row_rect]
+        };
+        for (&idx, &rect) in pair.iter().zip(rects.iter()) {
+            state.drive_rects.push((idx, rect));
             render_single_drive_log_box(
                 frame,
-                left_rect,
-                left_idx,
-                &state.drives[left_idx],
-                left_idx == state.focused_drive,
-                spinner,
-            );
-            render_single_drive_log_box(
-                frame,
-                right_rect,
-                right_idx,
-                &state.drives[right_idx],
-                right_idx == state.focused_drive,
-                spinner,
-            );
-        } else if let Some(d) = state.drives.get(left_idx) {
-            state.drive_rects.push((left_idx, *row_rect));
-            render_single_drive_log_box(
-                frame,
-                *row_rect,
-                left_idx,
-                d,
-                left_idx == state.focused_drive,
+                rect,
+                idx,
+                &state.drives[idx],
+                idx == focused,
                 spinner,
             );
         }
     }
 }
 
-fn render_pane_tab_strip(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+fn render_pane_tab_strip(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AppState,
+    visible: &[usize],
+    focused: usize,
+) {
     let t = th();
-    let mut spans = Vec::with_capacity(state.drives.len() * 2 + 1);
-    for (idx, d) in state.drives.iter().enumerate() {
+    let mut spans = Vec::with_capacity(visible.len() * 2 + 1);
+    for &idx in visible {
+        let d = &state.drives[idx];
         let label = format!(" [{}] {} {} ", idx + 1, d.label, status_short_tag(d.status));
-        let style = if idx == state.focused_drive {
+        let style = if idx == focused {
             Style::new()
                 .fg(t.accent)
                 .add_modifier(Modifier::BOLD | Modifier::REVERSED)
@@ -842,6 +838,29 @@ mod tests {
         assert!(text.contains("sample.bin 1048576 : 524288"));
         assert!(text.contains("3/10 · faltam 7"));
         assert!(text.contains("Status da Run"));
+    }
+
+    #[test]
+    fn finished_drive_box_leaves_grid_and_remaining_boxes_take_its_space() {
+        let mut app = four_drive_state();
+        for idx in 1..4 {
+            app.apply_event(RunnerEvent::DriveStarted { drive_idx: idx });
+        }
+        app.drives[0].status = DriveRunStatus::Completed;
+        let backend = TestBackend::new(140, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        let shown: Vec<usize> = app.drive_rects.iter().map(|(idx, _)| *idx).collect();
+        assert_eq!(shown, vec![1, 2, 3]);
+        // A última caixa (sozinha na 2ª linha) ocupa a largura inteira.
+        assert_eq!(app.drive_rects[2].1.width, 140);
+        let text = buffer_to_string(terminal.backend());
+        // A caixa do C: (título "[1] C: XPRESS4K [DONE] ...") sumiu da grade...
+        assert!(!text.contains("XPRESS4K [DONE]"));
+        assert!(text.contains("[2] D: LZX"));
+        // ...mas o painel de status da run continua listando o disco concluído.
+        assert!(text.contains("[1] C: XPRESS4K DONE"));
     }
 
     #[test]

@@ -4,6 +4,15 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [0.1.1] - 2026-11-28
+
+### Alterado
+
+- A caixa de log de um disco sai da grade da TUI assim que a compactação dele termina (concluída
+  ou cancelada), e os discos que ainda estão rodando ocupam o espaço liberado. O foco passa para a
+  próxima caixa ativa, e o painel de status continua listando todos os discos. Ao fim da run,
+  todas as caixas voltam a aparecer para consulta dos logs (tecla `r`).
+
 ## [0.1.0] - 2026-11-28
 
 ### Adicionado

@@ -20,6 +20,13 @@ pub enum DriveRunStatus {
     Cancelled,
 }
 
+impl DriveRunStatus {
+    /// `true` quando a compactação do disco já terminou (concluída ou cancelada).
+    pub const fn is_finished(self) -> bool {
+        matches!(self, Self::Completed | Self::Cancelled)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DriveUiState {
     pub label: String,
@@ -302,22 +309,72 @@ impl AppState {
             .count()
     }
 
+    /// Índices dos discos com caixa de log na tela.
+    ///
+    /// Durante a run, a caixa de um disco some assim que a compactação dele termina,
+    /// liberando espaço para os discos que ainda estão rodando. Depois que todos
+    /// terminam (ou se nenhum restar), todas as caixas voltam para consulta dos logs.
+    pub fn visible_drive_indices(&self) -> Vec<usize> {
+        if !self.all_done {
+            let running: Vec<usize> = self
+                .drives
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| !d.status.is_finished())
+                .map(|(idx, _)| idx)
+                .collect();
+            if !running.is_empty() {
+                return running;
+            }
+        }
+        (0..self.drives.len()).collect()
+    }
+
+    /// Move o foco para a próxima caixa visível quando a caixa focada é removida.
+    fn ensure_focus_visible(&mut self) {
+        let visible = self.visible_drive_indices();
+        if visible.contains(&self.focused_drive) {
+            return;
+        }
+        if let Some(&next) = visible
+            .iter()
+            .find(|&&idx| idx > self.focused_drive)
+            .or_else(|| visible.first())
+        {
+            self.focused_drive = next;
+        }
+    }
+
     pub fn focus_drive(&mut self, idx: usize) {
-        if idx < self.drives.len() {
+        if self.visible_drive_indices().contains(&idx) {
             self.focused_drive = idx;
         }
     }
 
     pub fn focus_next(&mut self) {
-        if !self.drives.is_empty() {
-            self.focused_drive = (self.focused_drive + 1) % self.drives.len();
-        }
+        self.cycle_focus(true);
     }
 
     pub fn focus_prev(&mut self) {
-        if !self.drives.is_empty() {
-            self.focused_drive = (self.focused_drive + self.drives.len() - 1) % self.drives.len();
+        self.cycle_focus(false);
+    }
+
+    fn cycle_focus(&mut self, forward: bool) {
+        let visible = self.visible_drive_indices();
+        if visible.is_empty() {
+            return;
         }
+        let pos = visible
+            .iter()
+            .position(|&idx| idx == self.focused_drive)
+            .unwrap_or(0);
+        let len = visible.len();
+        let next = if forward {
+            (pos + 1) % len
+        } else {
+            (pos + len - 1) % len
+        };
+        self.focused_drive = visible[next];
     }
 
     pub fn scroll_up(&mut self, step: usize) {
@@ -533,6 +590,7 @@ impl AppState {
                     }
                     d.final_report = Some(report);
                 }
+                self.ensure_focus_visible();
             }
         }
     }
@@ -673,6 +731,79 @@ mod tests {
             Some("40/100 · faltam 60")
         );
         assert!((app.drives[0].progress_ratio() - 0.40).abs() < 0.01);
+    }
+
+    fn finish_drive(app: &mut AppState, drive_idx: usize) {
+        let plan = &sample_plans()[drive_idx];
+        app.apply_event(RunnerEvent::DriveFinished {
+            drive_idx,
+            report: DriveReport {
+                label: plan.label.clone(),
+                algorithm: plan.mode.to_string(),
+                available: true,
+                folders_planned: plan.tasks.len(),
+                folders_completed: plan.tasks.len(),
+                folders_failed: 0,
+                folders_cancelled: 0,
+                skipped_excluded: vec![],
+                skipped_reparse: vec![],
+                files_compressed: 0,
+                original_bytes: 0,
+                compressed_bytes: 0,
+                saved_bytes: 0,
+                error_count: 0,
+                initial_space: None,
+                final_space: None,
+                volume_free_delta_bytes: None,
+                duration_secs: 1.0,
+                folders: vec![],
+            },
+        });
+    }
+
+    fn empty_final_report() -> FinalReport {
+        FinalReport {
+            started_at: chrono::Local::now(),
+            finished_at: chrono::Local::now(),
+            total_duration_secs: 1.0,
+            cancelled: false,
+            elevated: true,
+            drives: vec![],
+        }
+    }
+
+    #[test]
+    fn finished_drive_box_is_removed_and_focus_moves_to_running_drive() {
+        let mut app = AppState::new(&sample_plans(), true, "default");
+        app.apply_event(RunnerEvent::DriveStarted { drive_idx: 0 });
+        app.apply_event(RunnerEvent::DriveStarted { drive_idx: 1 });
+        assert_eq!(app.visible_drive_indices(), vec![0, 1]);
+        assert_eq!(app.focused_drive, 0);
+
+        finish_drive(&mut app, 0);
+        assert_eq!(app.drives[0].status, DriveRunStatus::Completed);
+        assert_eq!(app.visible_drive_indices(), vec![1]);
+        assert_eq!(app.focused_drive, 1);
+
+        // Atalhos de foco ignoram a caixa removida.
+        app.focus_drive(0);
+        assert_eq!(app.focused_drive, 1);
+        app.focus_next();
+        assert_eq!(app.focused_drive, 1);
+    }
+
+    #[test]
+    fn all_boxes_return_after_run_finishes() {
+        let mut app = AppState::new(&sample_plans(), true, "default");
+        finish_drive(&mut app, 0);
+        finish_drive(&mut app, 1);
+        // Nenhum disco rodando: mostra todas em vez de deixar a área vazia.
+        assert_eq!(app.visible_drive_indices(), vec![0, 1]);
+
+        app.set_final_report(empty_final_report());
+        assert_eq!(app.visible_drive_indices(), vec![0, 1]);
+        app.focus_drive(0);
+        assert_eq!(app.focused_drive, 0);
     }
 
     #[test]

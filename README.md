@@ -76,6 +76,11 @@ O executável `compact-runner.exe` inclui manifesto UAC (`requireAdministrator`)
 
 ## Atalhos na TUI (execução)
 
+Durante a execução, a caixa de log de cada disco é removida da tela assim que a compactação
+daquele disco termina; os discos restantes passam a ocupar o espaço liberado. O painel de status
+continua exibindo todos os discos, e ao final da execução todas as caixas voltam a ficar
+disponíveis para consulta (tecla `r`).
+
 | Tecla | Ação |
 | --- | --- |
 | `1`–`9` / `Tab` / `Shift+Tab` / `←` `→` | Trocar a caixa de disco focada |
