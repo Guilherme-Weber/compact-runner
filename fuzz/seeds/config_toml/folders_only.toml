@@ -1,0 +1,4 @@
+drives = []
+[[folders]]
+path = "C:\Programs"
+algorithm = "XPRESS16K"

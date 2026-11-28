@@ -1,0 +1,5 @@
+# Gerados pelo cargo fuzz (as sementes versionadas ficam em seeds/)
+target/
+corpus/
+artifacts/
+coverage/

@@ -4,6 +4,26 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- Fuzzing com `cargo-fuzz` (libFuzzer + AddressSanitizer) em seis alvos: saída do `compact.exe`,
+  números localizados, JSON da API de releases, ZIP do auto-updater, `compact-runner.toml` e
+  sanitização de texto da TUI. Script `scripts/fuzz.ps1`, workflow semanal `fuzz.yml` e sementes
+  em `fuzz/seeds/` verificadas também pelo `cargo test`.
+
+### Alterado
+
+- `compact-runner.toml` padrão: `C:\Modding`, `C:\Programs` e `C:\SteamGames` compactadas em LZX
+  por regras `[[folders]]` (saíram das exclusões do `C:`); o restante do `C:` segue em XPRESS4K.
+
+### Corrigido
+
+- Linha de taxa de compressão com número gigante não vira mais taxa infinita (`inf`) no relatório.
+- Extração do executável no auto-updater limita a memória reservada e lida a 64 MiB, em vez de
+  confiar no tamanho declarado no cabeçalho do ZIP (o fuzz achou uma alocação de 4 GB).
+
 ## [0.1.1] - 2026-11-28
 
 ### Alterado

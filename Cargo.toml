@@ -53,6 +53,10 @@ windows = { version = "0.58", features = [
 ] }
 
 # Política de lint (cargo clippy --all-targets --locked -- -D warnings).
+# `cfg(fuzzing)` é ligado pelo `cargo fuzz` (fuzz/): expõe `fuzz_api` só para os alvos.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 perf = { level = "warn", priority = -1 }

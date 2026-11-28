@@ -255,8 +255,19 @@ mod tests {
         assert_eq!(cfg.drives.len(), 4);
         assert_eq!(cfg.drives[0].normalized_letter().unwrap(), 'C');
         assert_eq!(cfg.drives[0].algorithm, Algorithm::Xpress4k);
-        assert!(cfg.drives[0].excludes.iter().any(|e| e == "Programs"));
-        assert!(cfg.drives[0].excludes.iter().any(|e| e == "SteamGames"));
+        assert!(cfg.drives[0].excludes.iter().any(|e| e == "Windows"));
+        // Modding, Programs e SteamGames saem das exclusões e vão para LZX via [[folders]].
+        for name in ["Modding", "Programs", "SteamGames"] {
+            assert!(!cfg.drives[0].excludes.iter().any(|e| e == name));
+            assert_eq!(
+                cfg.algorithm_for_path(&Path::new(r"C:\").join(name)),
+                Algorithm::Lzx
+            );
+        }
+        assert_eq!(
+            cfg.algorithm_for_path(Path::new(r"C:\Users")),
+            Algorithm::Xpress4k
+        );
         assert_eq!(cfg.drives[1].algorithm, Algorithm::Lzx);
         assert_eq!(cfg.drives[2].algorithm, Algorithm::Lzx);
         assert_eq!(cfg.drives[3].algorithm, Algorithm::Lzx);

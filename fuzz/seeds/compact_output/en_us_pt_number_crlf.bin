@@ -1,0 +1,9 @@
+ Compressing files in C:	est\probe\r
+
+a.txt                   65002 :      8192 = 7,9 to 1 [OK]
+my file with spaces.bin 123456 :     32768 = 3,8 to 1 [OK]
+locked.sys [ERR]
+
+2 files within 2 directories were compressed.
+104.004 total bytes of data are stored in 12.288 bytes.
+The compression ratio is 8,5 to 1.

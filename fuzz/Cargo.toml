@@ -1,0 +1,62 @@
+# Alvos do cargo-fuzz (libFuzzer, toolchain nightly fixado em fuzz/rust-toolchain.toml).
+# Cada alvo chama uma função de `compact_runner::fuzz_api`, que confere as invariantes.
+[package]
+name = "compact-runner-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+compact-runner = { path = ".." }
+
+# Crate independente: não entra no build nem no Cargo.lock do projeto principal.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "compact_output"
+path = "fuzz_targets/compact_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "localized_number"
+path = "fuzz_targets/localized_number.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "release_json"
+path = "fuzz_targets/release_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_zip"
+path = "fuzz_targets/update_zip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "printable_text"
+path = "fuzz_targets/printable_text.rs"
+test = false
+doc = false
+bench = false

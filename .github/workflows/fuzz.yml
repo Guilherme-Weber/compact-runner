@@ -1,0 +1,44 @@
+name: fuzz
+
+# Rodada longa do cargo-fuzz (fuzz/, libFuzzer + AddressSanitizer) em todos os alvos: toda
+# semana e quando disparado à mão. A CI normal (ci.yml) já passa as sementes de fuzz/seeds/ pelo
+# `cargo test`; aqui o fuzz explora 5 minutos por alvo a partir delas. Uma falha publica a
+# entrada como artefato `fuzz-artifacts` para virar semente de regressão.
+on:
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain nightly (fuzz/rust-toolchain.toml)
+        working-directory: fuzz
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Fuzz (5 min por alvo)
+        shell: pwsh
+        run: ./scripts/fuzz.ps1 -Seconds 300
+      - name: Entradas que falharam
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

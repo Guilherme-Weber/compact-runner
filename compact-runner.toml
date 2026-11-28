@@ -33,9 +33,8 @@ use_compact_os_for_windows = false
 letter = "C"
 algorithm = "XPRESS4K"
 excludes = [
-    # Exclusões pessoais
-    "Programs",
-    "SteamGames",
+    # Modding, Programs e SteamGames NÃO ficam aqui: são compactadas em LZX pelas
+    # regras [[folders]] no fim do arquivo (o resto do C: segue em XPRESS4K).
 
     # Pastas do Windows e temporários na raiz de C:
     "Windows",
@@ -100,7 +99,16 @@ letter = "F"
 algorithm = "LZX"
 excludes = []
 
-# Opcional: regras específicas para pastas adicionais
-# [[folders]]
-# path = "C:\\SteamGames\\Exemplo"
-# algorithm = "LZX"
+# Regras específicas por pasta: trocam o algoritmo do disco para a pasta indicada
+# (ou acrescentam a pasta à fila, se ela não estiver no plano do disco).
+[[folders]]
+path = "C:\\Modding"
+algorithm = "LZX"
+
+[[folders]]
+path = "C:\\Programs"
+algorithm = "LZX"
+
+[[folders]]
+path = "C:\\SteamGames"
+algorithm = "LZX"

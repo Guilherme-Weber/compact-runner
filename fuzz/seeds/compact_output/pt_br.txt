@@ -1,0 +1,6 @@
+Compactando arquivos em D:\Jogos\n
+jogo.pak 1.048.576 : 524.288 = 2,0 para 1 [OK]
+
+1 arquivos em 1 pastas foram compactados.
+1.048.576 total de bytes de dados estão armazenados em 524.288 bytes.
+A taxa de compactação é 2,0 para 1.

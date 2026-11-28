@@ -32,6 +32,7 @@ const EXE_NAME_IN_ZIP: &str = "compact-runner.exe";
 const OLD_SUFFIX: &str = ".compact-runner-old";
 const MAX_API_JSON: usize = 512 << 10; // 512 KiB
 const MAX_ZIP_BYTES: usize = 64 << 20; // 64 MiB
+const MAX_EXE_BYTES: usize = 64 << 20; // 64 MiB descompactados (o exe tem ~3 MB)
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -146,7 +147,7 @@ fn apply_update(release: &ReleaseInfo) -> Result<PendingRestart, String> {
     Ok(PendingRestart { exe })
 }
 
-fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     let clean = text.trim().trim_start_matches(['v', 'V']);
     let mut parts = clean.split('.').map(|p| p.parse::<u64>().ok());
     let v = (
@@ -157,7 +158,7 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(v)
 }
 
-fn parse_release_json(json: &str, current: &str) -> Result<Option<ReleaseInfo>, String> {
+pub(crate) fn parse_release_json(json: &str, current: &str) -> Result<Option<ReleaseInfo>, String> {
     let value: serde_json::Value = serde_json::from_str(json)
         .map_err(|_| "não foi possível ler a resposta do GitHub".to_owned())?;
     let tag = value["tag_name"]
@@ -222,7 +223,7 @@ fn verify_sha256(bytes: &[u8], release: &ReleaseInfo) -> Result<(), String> {
     Ok(())
 }
 
-fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
     let cursor = std::io::Cursor::new(zip_bytes);
     let mut archive = zip::ZipArchive::new(cursor)
         .map_err(|_| "arquivo baixado não é um ZIP válido".to_owned())?;
@@ -240,10 +241,17 @@ fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
             .into_owned();
         let file_name = name.rsplit(['/', '\\']).next().unwrap_or(&name);
         if file_name.eq_ignore_ascii_case(EXE_NAME_IN_ZIP) {
-            let mut out = Vec::with_capacity(entry.size() as usize);
-            entry
+            // O tamanho do cabeçalho do ZIP não é confiável (o fuzz achou malloc de 4 GB):
+            // reserva e lê no máximo MAX_EXE_BYTES, e recusa o que passar disso (zip bomb).
+            let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
+            let mut out = Vec::with_capacity(declared.min(MAX_EXE_BYTES));
+            (&mut entry)
+                .take(MAX_EXE_BYTES as u64 + 1)
                 .read_to_end(&mut out)
                 .map_err(|e| format!("falha ao extrair executável: {e}"))?;
+            if out.len() > MAX_EXE_BYTES {
+                return Err("executável dentro do pacote excede o tamanho máximo".to_owned());
+            }
             if !out.starts_with(b"MZ") {
                 return Err("arquivo extraído não é um executável Windows válido (MZ)".to_owned());
             }

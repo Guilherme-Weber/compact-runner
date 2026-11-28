@@ -1,0 +1,4 @@
+Uncompressing files in C:\Windows\n
+notepad.exe [OK]
+
+1 files within 1 directories were uncompressed.

@@ -3,6 +3,10 @@ mod config;
 mod discovery;
 mod disk_info;
 mod elevation;
+/// Alvos do `cargo fuzz` (fora do binário publicado).
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzz_api;
 mod parser;
 mod report;
 mod runner;

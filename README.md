@@ -6,7 +6,8 @@ Utilitário CLI/TUI em Rust para executar `compact.exe` no Windows **pasta por p
 
 Ao abrir, o programa lê (ou cria automaticamente, se não existir) `compact-runner.toml` **na mesma pasta do `compact-runner.exe`**:
 
-- **Disco `C:`**: `compact /C /S /A /I /EXE:XPRESS4K` em todas as pastas de 1º nível, exceto `Programs`, `SteamGames`, `Windows`, `PerfLogs`, `OneDriveTemp`, `TEMP` e as subpastas do Windows dentro de `Program Files`, `Program Files (x86)` e `ProgramData` (o app expande automaticamente essas pastas e compacta só os programas de terceiros).
+- **Disco `C:`**: `compact /C /S /A /I /EXE:XPRESS4K` em todas as pastas de 1º nível, exceto `Windows`, `PerfLogs`, `OneDriveTemp`, `TEMP` e as subpastas do Windows dentro de `Program Files`, `Program Files (x86)` e `ProgramData` (o app expande automaticamente essas pastas e compacta só os programas de terceiros).
+- **`C:\Modding`, `C:\Programs` e `C:\SteamGames`**: `compact /C /S /A /I /EXE:LZX`, por regras `[[folders]]`.
 - **Discos `D:`, `E:`, `F:`**: `compact /C /S /A /I /EXE:LZX` (excluindo `D:\WindowsApps` e `D:\Program Files\ModifiableWindowsApps`).
 - **`scripts/uncompact-excluded.ps1`**: lê o `compact-runner.toml` e descompacta (`compact /U /S /A /I /Q /EXE`) todas as pastas marcadas em `excludes` para alinhar o disco com a configuração (`-DryRun` para simular antes).
 - **`[[folders]]`** (opcional): permite definir regras de algoritmo para pastas específicas.
@@ -39,6 +40,29 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 ```
 
 O executável `compact-runner.exe` inclui manifesto UAC (`requireAdministrator`), hardening `/DEPENDENTLOADFLAG:0x800` e é compilado com `--remap-path-prefix` (sem vazar caminhos locais).
+
+### Fuzzing
+
+Os parsers de dados externos são testados com `cargo-fuzz` (libFuzzer com AddressSanitizer) em
+seis alvos: saída do `compact.exe` (`compact_output`), números com separador de milhar
+(`localized_number`), resposta da API de releases (`release_json`), pacote ZIP do auto-updater
+(`update_zip`), `compact-runner.toml` (`config_toml`) e sanitização de texto da TUI
+(`printable_text`). As invariantes ficam em `src/fuzz_api.rs`, e as sementes versionadas em
+`fuzz/seeds/` também rodam no `cargo test`, servindo de regressão para cada falha encontrada.
+
+```powershell
+# Pré-requisitos (uma vez): o nightly fixado em fuzz/rust-toolchain.toml e o cargo-fuzz
+rustup toolchain install nightly-2026-11-28 --profile minimal
+cargo install cargo-fuzz --version 0.13.2 --locked
+
+# Todos os alvos por 60 s cada (localiza o runtime do ASan do MSVC; não exige elevação)
+.\scripts\fuzz.ps1
+.\scripts\fuzz.ps1 -Seconds 600 -Target compact_output
+```
+
+Uma falha grava a entrada em `fuzz/artifacts/<alvo>/`; copiada para `fuzz/seeds/<alvo>/`, ela
+passa a ser verificada pelo `cargo test`. O workflow `fuzz.yml` executa 5 minutos por alvo toda
+semana e sob demanda.
 
 ## Uso via CLI
 
