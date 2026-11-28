@@ -1,0 +1,78 @@
+[package]
+name = "compact-runner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/Guilherme-Weber/compact-runner"
+readme = "README.md"
+description = "Parallel per-drive NTFS compact.exe runner with Ratatui TUI and space-savings report"
+
+# Todos os testes unitarios vivem na lib; o binario principal embute manifesto UAC requireAdministrator.
+[[bin]]
+name = "compact-runner"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures = "0.3"
+humansize = "2"
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "process",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+] }
+tokio-util = "0.7"
+toml = "0.8"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+# Política de lint (cargo clippy --all-targets --locked -- -D warnings).
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+assigning_clones = "warn"
+if_not_else = "warn"
+ignore_without_reason = "warn"
+large_enum_variant = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+redundant_closure_for_method_calls = "warn"
+single_match_else = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+# Unwind (não abort) para que o panic hook do ratatui sempre restaure o terminal.
+panic = "unwind"
+strip = true
+debug = "line-tables-only"

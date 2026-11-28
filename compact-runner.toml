@@ -1,0 +1,106 @@
+# Configuração do compact-runner (mantida na pasta do executável).
+# Por padrão, o programa compacta todas as pastas listadas abaixo usando a opção
+# definida para cada disco/pasta (1 processo compact.exe ativo por disco em paralelo).
+#
+# Exclusões suportam tanto nomes de 1º nível ("Windows") quanto caminhos aninhados
+# relativos ao disco ("Program Files\\Windows Defender"): quando uma pasta contém
+# subpastas excluídas, o compact-runner expande automaticamente e compacta apenas
+# as subpastas não excluídas.
+
+# Auto-updater: verifica novas releases no GitHub logo ao abrir
+auto_update = true
+update_repo = "Guilherme-Weber/compact-runner"
+
+# Algoritmo padrão ao compactar uma pasta avulsa cujo disco não está em [[drives]]
+default_single_folder_algorithm = "LZX"
+
+# Pastas de sistema ignoradas por padrão em todos os discos (case-insensitive)
+global_excludes = [
+    "$Recycle.Bin",
+    "System Volume Information",
+    "Recovery",
+    "Config.Msi",
+    "MSOCache",
+]
+
+# Ignora symlinks e NTFS junctions (ex.: C:\Documents and Settings -> C:\Users)
+skip_reparse_points = true
+
+# Mantido false pois C:\Windows está excluído abaixo para máxima suavidade do SO
+use_compact_os_for_windows = false
+
+[[drives]]
+letter = "C"
+algorithm = "XPRESS4K"
+excludes = [
+    # Exclusões pessoais
+    "Programs",
+    "SteamGames",
+
+    # Pastas do Windows e temporários na raiz de C:
+    "Windows",
+    "PerfLogs",
+    "OneDriveTemp",
+    "TEMP",
+
+    # Pastas do Windows dentro de C:\Program Files
+    "Program Files\\WindowsApps",
+    "Program Files\\ModifiableWindowsApps",
+    "Program Files\\Windows Defender",
+    "Program Files\\Windows Defender Advanced Threat Protection",
+    "Program Files\\WindowsPowerShell",
+    "Program Files\\Windows Mail",
+    "Program Files\\Windows Media Player",
+    "Program Files\\Windows NT",
+    "Program Files\\Windows Photo Viewer",
+    "Program Files\\Windows Sidebar",
+    "Program Files\\Internet Explorer",
+    "Program Files\\Uninstall Information",
+    "Program Files\\Microsoft GameInput",
+    "Program Files\\Common Files\\System",
+
+    # Pastas do Windows dentro de C:\Program Files (x86)
+    "Program Files (x86)\\Windows Defender",
+    "Program Files (x86)\\WindowsPowerShell",
+    "Program Files (x86)\\Windows Mail",
+    "Program Files (x86)\\Windows Media Player",
+    "Program Files (x86)\\Windows NT",
+    "Program Files (x86)\\Windows Photo Viewer",
+    "Program Files (x86)\\Windows Sidebar",
+    "Program Files (x86)\\Internet Explorer",
+    "Program Files (x86)\\Common Files\\System",
+
+    # Pastas do Windows dentro de C:\ProgramData
+    "ProgramData\\Microsoft",
+    "ProgramData\\Package Cache",
+    "ProgramData\\Packages",
+    "ProgramData\\SoftwareDistribution",
+    "ProgramData\\USOPrivate",
+    "ProgramData\\USOShared",
+    "ProgramData\\Whesvc",
+    "ProgramData\\Windows Master Store",
+]
+
+[[drives]]
+letter = "D"
+algorithm = "LZX"
+excludes = [
+    # Apps/pacotes UWP gerenciados pelo Windows Store
+    "WindowsApps",
+    "Program Files\\ModifiableWindowsApps",
+]
+
+[[drives]]
+letter = "E"
+algorithm = "LZX"
+excludes = []
+
+[[drives]]
+letter = "F"
+algorithm = "LZX"
+excludes = []
+
+# Opcional: regras específicas para pastas adicionais
+# [[folders]]
+# path = "C:\\SteamGames\\Exemplo"
+# algorithm = "LZX"

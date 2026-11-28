@@ -1,0 +1,20 @@
+# Saída de compilação
+/target/
+/dist/
+
+# Executáveis, logs e relatórios gerados
+*.exe
+*.pdb
+*.log
+logs/
+compact-report-*.txt
+report-*.txt
+report-*.json
+
+# Editores e sistema
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

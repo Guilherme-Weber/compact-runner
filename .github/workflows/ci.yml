@@ -1,0 +1,43 @@
+name: ci
+
+# Formatacao, lint, testes, build do pacote portatil e auditoria de dependencias.
+on:
+  # Apenas branches: em tags, release.yml chama este workflow sem execucao duplicada.
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # Imagem fixa e actions fixadas por SHA de commit.
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Formatacao
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Testes
+        run: cargo test --locked
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-audit@0.22.1
+      - name: Pacote
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - name: Auditoria de dependencias
+        run: cargo audit
+      - name: Sem caracteres de controle nos arquivos de texto
+        shell: bash
+        run: |
+          bad=$(git grep -lP '[\x00-\x08\x0b\x0c\x0e-\x1f]' -- '*.rs' '*.md' '*.ps1' '*.toml' '*.json' '*.yml' '*.txt') || [ $? -eq 1 ]
+          if [ -n "$bad" ]; then echo "caracteres de controle em: $bad"; exit 1; fi

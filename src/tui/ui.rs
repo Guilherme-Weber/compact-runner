@@ -1,0 +1,900 @@
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{
+        Block, BorderType, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap,
+    },
+};
+
+use crate::report::{format_bytes, format_duration, format_signed_bytes};
+use crate::runner::CompactLogKind;
+
+use super::state::{ActiveView, AppState, DriveRunStatus, DriveUiState};
+use super::theme::th;
+
+/// Hard floor dimensions below which we show an honest resize notice.
+pub const MIN_WIDTH: u16 = 50;
+pub const MIN_HEIGHT: u16 = 14;
+/// Narrow breakpoint below which multi-drive boxes collapse to a single tabbed pane.
+const NARROW_WIDTH: u16 = 80;
+
+pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
+    state.drive_rects.clear();
+    let area = frame.area();
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        render_too_small(frame, area);
+        return;
+    }
+
+    // Layout:
+    //   1. Main (Fill):     1 caixa de log por compact rodando (ou Relatório Final)
+    //   2. Bottom (Fixed):  Status da Run (totais globais + 1 linha compacta por disco)
+    //   3. Footer (1 line): Atalhos contextuais
+    let status_height = status_panel_height(state, area.height);
+    let [main_area, status_area, footer_area] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(status_height),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    match state.active_view {
+        ActiveView::LiveBoxes => render_drive_log_boxes(frame, main_area, state),
+        ActiveView::SummaryReport => render_summary_view(frame, main_area, state),
+    }
+
+    render_run_status_panel(frame, status_area, state);
+    render_footer(frame, footer_area, state);
+
+    if state.show_help {
+        render_help_popup(frame, area);
+    }
+}
+
+fn status_panel_height(state: &AppState, total_height: u16) -> u16 {
+    let ideal = 3u16.saturating_add(state.drives.len().min(6) as u16);
+    let max_allowed = (total_height / 2).max(5);
+    ideal.min(max_allowed)
+}
+
+fn render_too_small(frame: &mut Frame<'_>, area: Rect) {
+    let t = th();
+    let msg = vec![
+        Line::from(Span::styled(
+            "terminal muito pequeno",
+            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "mínimo: {}x{}  |  atual: {}x{}",
+                MIN_WIDTH, MIN_HEIGHT, area.width, area.height
+            ),
+            Style::new().fg(t.label),
+        )),
+        Line::from(Span::styled(
+            "redimensione a janela ou pressione q para sair",
+            Style::new().fg(t.label),
+        )),
+    ];
+    let h = (msg.len() as u16).min(area.height);
+    let r = Rect::new(
+        area.x,
+        area.y + area.height.saturating_sub(h) / 2,
+        area.width,
+        h,
+    );
+    frame.render_widget(Paragraph::new(msg).centered(), r);
+}
+
+fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppState) {
+    if state.drives.is_empty() {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(th().border))
+            .title(Span::styled(
+                " compact-runner ",
+                Style::new().fg(th().title).add_modifier(Modifier::BOLD),
+            ));
+        frame.render_widget(
+            Paragraph::new("Nenhum disco configurado.").block(block),
+            area,
+        );
+        return;
+    }
+
+    // Single-pane fallback for narrow terminals (<80 cols) or explicit zoom (`z`)
+    if state.zoomed || area.width < NARROW_WIDTH || state.drives.len() == 1 {
+        let [tabs_area, box_area] = if state.drives.len() > 1 {
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area)
+        } else {
+            [Rect::default(), area]
+        };
+
+        if state.drives.len() > 1 {
+            render_pane_tab_strip(frame, tabs_area, state);
+        }
+
+        let idx = state.focused_drive.min(state.drives.len() - 1);
+        state.drive_rects.push((idx, box_area));
+        render_single_drive_log_box(
+            frame,
+            box_area,
+            idx,
+            &state.drives[idx],
+            true,
+            state.spinner_char(),
+        );
+        return;
+    }
+
+    // Wide / Standard multi-box grid: 2 columns x ceil(N/2) rows (4 drives => 2x2)
+    let drive_count = state.drives.len();
+    let grid_rows = drive_count.div_ceil(2);
+    let row_constraints = vec![Constraint::Fill(1); grid_rows];
+    let rows = Layout::vertical(row_constraints).split(area);
+    let spinner = state.spinner_char();
+
+    for (row_idx, row_rect) in rows.iter().enumerate() {
+        let left_idx = row_idx * 2;
+        let right_idx = left_idx + 1;
+
+        if right_idx < drive_count {
+            let [left_rect, right_rect] =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(*row_rect);
+            state.drive_rects.push((left_idx, left_rect));
+            state.drive_rects.push((right_idx, right_rect));
+            render_single_drive_log_box(
+                frame,
+                left_rect,
+                left_idx,
+                &state.drives[left_idx],
+                left_idx == state.focused_drive,
+                spinner,
+            );
+            render_single_drive_log_box(
+                frame,
+                right_rect,
+                right_idx,
+                &state.drives[right_idx],
+                right_idx == state.focused_drive,
+                spinner,
+            );
+        } else if let Some(d) = state.drives.get(left_idx) {
+            state.drive_rects.push((left_idx, *row_rect));
+            render_single_drive_log_box(
+                frame,
+                *row_rect,
+                left_idx,
+                d,
+                left_idx == state.focused_drive,
+                spinner,
+            );
+        }
+    }
+}
+
+fn render_pane_tab_strip(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let t = th();
+    let mut spans = Vec::with_capacity(state.drives.len() * 2 + 1);
+    for (idx, d) in state.drives.iter().enumerate() {
+        let label = format!(" [{}] {} {} ", idx + 1, d.label, status_short_tag(d.status));
+        let style = if idx == state.focused_drive {
+            Style::new()
+                .fg(t.accent)
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::new().fg(t.label)
+        };
+        spans.push(Span::styled(label, style));
+        spans.push(Span::raw(" "));
+    }
+    if state.zoomed {
+        spans.push(Span::styled(
+            " [ZOOM] ",
+            Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_single_drive_log_box(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    idx: usize,
+    drive: &DriveUiState,
+    focused: bool,
+    spinner: &str,
+) {
+    let t = th();
+    let status_tag = match drive.status {
+        DriveRunStatus::Pending => "WAIT".to_owned(),
+        DriveRunStatus::Running => format!("{spinner} RUN"),
+        DriveRunStatus::Completed => "DONE".to_owned(),
+        DriveRunStatus::Unavailable => "OFF".to_owned(),
+        DriveRunStatus::Cancelled => "STOP".to_owned(),
+    };
+
+    let folder_part = match &drive.current_folder {
+        Some(name) => format!(" · {name}"),
+        None => String::new(),
+    };
+
+    let title_left = format!(
+        " [{}] {} {} [{}]{} ({}/{}) ",
+        idx + 1,
+        drive.label,
+        drive.algorithm,
+        status_tag,
+        folder_part,
+        drive.folders_done,
+        drive.folders_total,
+    );
+
+    let title_right = if !drive.follow {
+        if drive.unseen_lines > 0 {
+            format!(" PAUSED ▾ {} new ", drive.unseen_lines)
+        } else {
+            " PAUSED ".to_owned()
+        }
+    } else if let Some(sub_label) = drive.subdir_progress_label() {
+        format!(" {sub_label} ")
+    } else if drive.status == DriveRunStatus::Running {
+        " FOLLOW ".to_owned()
+    } else {
+        String::new()
+    };
+
+    // Neutral rounded borders; thick border + accent on focus (survives NO_COLOR).
+    let (border_type, border_color) = if focused {
+        (BorderType::Thick, t.border_focus)
+    } else {
+        (BorderType::Rounded, t.border)
+    };
+
+    let title_color = if focused { t.accent } else { t.title };
+    let mut block = Block::bordered()
+        .border_type(border_type)
+        .border_style(Style::new().fg(border_color))
+        .title(Span::styled(
+            title_left,
+            Style::new().fg(title_color).add_modifier(Modifier::BOLD),
+        ));
+
+    if !title_right.is_empty() {
+        let right_style = if drive.follow {
+            Style::new().fg(t.label)
+        } else {
+            Style::new().fg(t.warn).add_modifier(Modifier::BOLD)
+        };
+        block = block.title_top(Line::from(Span::styled(title_right, right_style)).right_aligned());
+    }
+
+    let inner = block.inner(area);
+    let visible_rows = inner.height as usize;
+    let total_lines = drive.logs.len();
+
+    let end = total_lines.saturating_sub(drive.scroll_from_bottom);
+    let start = end.saturating_sub(visible_rows);
+
+    let items: Vec<ListItem<'_>> = drive
+        .logs
+        .iter()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .map(|entry| {
+            let style = match entry.kind {
+                CompactLogKind::DirHeader => Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+                CompactLogKind::FileOk => Style::new().fg(t.text),
+                CompactLogKind::FileErr => Style::new().fg(t.fail),
+                CompactLogKind::Summary => Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+                CompactLogKind::Info => Style::new().fg(t.label),
+            };
+            ListItem::new(Line::from(Span::styled(entry.text.as_str(), style)))
+        })
+        .collect();
+
+    frame.render_widget(List::new(items).block(block), area);
+}
+
+fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let t = th();
+    let run_badge = if state.all_done {
+        if state.cancelling {
+            Span::styled(
+                " CANCELADO ",
+                Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled(
+                " CONCLUÍDO ",
+                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+            )
+        }
+    } else if state.cancelling {
+        Span::styled(
+            " CANCELANDO... ",
+            Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(
+            format!(
+                " {} RODANDO ({} ativos) ",
+                state.spinner_char(),
+                state.active_drive_count()
+            ),
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+        )
+    };
+
+    let admin_span = if state.elevated {
+        Span::styled("ADMIN", Style::new().fg(t.ok).add_modifier(Modifier::BOLD))
+    } else {
+        Span::styled("USER", Style::new().fg(t.warn).add_modifier(Modifier::BOLD))
+    };
+
+    let mut title_spans = vec![
+        Span::styled(
+            " Status da Run ",
+            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("│", Style::new().fg(t.border)),
+        run_badge,
+        Span::styled("│ ", Style::new().fg(t.border)),
+        admin_span,
+        Span::raw(" "),
+    ];
+    if let Some(notice) = &state.status_notice {
+        title_spans.push(Span::styled(
+            format!("│ {notice} "),
+            Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    let right_meta = format!(
+        " tema: {} │ mouse: {} ",
+        state.theme_name,
+        if state.mouse_enabled { "on" } else { "off" }
+    );
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(t.border))
+        .title(Line::from(title_spans))
+        .title_top(Line::from(Span::styled(right_meta, Style::new().fg(t.label))).right_aligned());
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(state.drives.len() + 1);
+
+    // Line 1: Global run summary
+    lines.push(Line::from(vec![
+        Span::styled("Total: ", Style::new().fg(t.label)),
+        Span::styled(
+            format!(
+                "{}/{} pastas",
+                state.total_folders_done(),
+                state.total_folders_planned()
+            ),
+            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  │  Salvo: ", Style::new().fg(t.label)),
+        Span::styled(
+            format_bytes(state.total_saved_bytes()),
+            Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  │  Arqs: ", Style::new().fg(t.label)),
+        Span::styled(state.total_files().to_string(), Style::new().fg(t.text)),
+        Span::styled("  │  Erros: ", Style::new().fg(t.label)),
+        Span::styled(
+            state.total_errors().to_string(),
+            if state.total_errors() > 0 {
+                Style::new().fg(t.warn).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(t.label)
+            },
+        ),
+        Span::styled("  │  Tempo: ", Style::new().fg(t.label)),
+        Span::styled(
+            format_duration(state.elapsed_secs()),
+            Style::new().fg(t.text),
+        ),
+    ]));
+
+    // Following lines: dense 1-line progress bar per drive
+    let bar_width: usize = if inner.width >= 95 { 14 } else { 8 };
+    for (idx, d) in state.drives.iter().enumerate() {
+        let is_focused = idx == state.focused_drive && state.active_view == ActiveView::LiveBoxes;
+        let ratio = d.progress_ratio();
+        let (filled_bar, empty_bar) = render_split_bar(ratio, bar_width);
+        let pct = (ratio * 100.0).round() as u16;
+
+        let tag = status_short_tag(d.status);
+        let tag_style = match d.status {
+            DriveRunStatus::Running => Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+            DriveRunStatus::Completed => Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+            DriveRunStatus::Cancelled => Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
+            DriveRunStatus::Pending | DriveRunStatus::Unavailable => Style::new().fg(t.label),
+        };
+
+        let detail = match (&d.current_folder, d.status) {
+            (Some(name), _) => match d.subdir_progress_label() {
+                Some(sub) => format!("Pasta: {name} ({sub})"),
+                None => format!("Pasta: {name}"),
+            },
+            (None, DriveRunStatus::Completed) => "Concluído".to_owned(),
+            (None, DriveRunStatus::Unavailable) => "Indisponível".to_owned(),
+            (None, DriveRunStatus::Cancelled) => "Cancelado".to_owned(),
+            (None, _) => "Aguardando".to_owned(),
+        };
+
+        let prefix = if is_focused { "▸" } else { " " };
+        let label_style = if is_focused {
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(t.title).add_modifier(Modifier::BOLD)
+        };
+
+        let mut spans = vec![
+            Span::styled(
+                format!("{prefix}[{}] {:<2} {:<8} ", idx + 1, d.label, d.algorithm),
+                label_style,
+            ),
+            Span::styled(format!("{tag:<4} "), tag_style),
+            Span::styled(filled_bar, tag_style),
+            Span::styled(empty_bar, Style::new().fg(t.dim)),
+            Span::styled(
+                format!(
+                    " {:>3}% ({:>2}/{:<2}) ",
+                    pct, d.folders_done, d.folders_total
+                ),
+                Style::new().fg(t.text),
+            ),
+            Span::styled(
+                format!("{:>10} ", format_bytes(d.total_saved_bytes())),
+                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+            ),
+        ];
+
+        if inner.width >= 76 {
+            spans.push(Span::styled(detail, Style::new().fg(t.label)));
+        }
+
+        lines.push(Line::from(spans));
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let t = th();
+    let drive_rows_height = (state.drives.len() as u16 + 4).min(area.height / 2 + 2);
+    let [drives_area, top_area] = Layout::vertical([
+        Constraint::Length(drive_rows_height.max(6)),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+
+    let header = Row::new(vec![
+        "Disco",
+        "Algoritmo",
+        "Pastas",
+        "Arquivos",
+        "Salvo (cmd)",
+        "Delta Livre",
+        "Erros",
+        "Tempo",
+    ])
+    .style(Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
+
+    let rows: Vec<Row<'_>> = state
+        .drives
+        .iter()
+        .map(|d| {
+            if d.status == DriveRunStatus::Unavailable {
+                return Row::new(vec![
+                    Cell::from(d.label.as_str()),
+                    Cell::from(d.algorithm.as_str()),
+                    Cell::from("-"),
+                    Cell::from("-"),
+                    Cell::from("Indisponível").style(Style::new().fg(t.label)),
+                    Cell::from("-"),
+                    Cell::from("-"),
+                    Cell::from("-"),
+                ]);
+            }
+            let (delta_str, duration_str) = match &d.final_report {
+                Some(rep) => (
+                    rep.volume_free_delta_bytes
+                        .map_or_else(|| "-".to_owned(), format_signed_bytes),
+                    format_duration(rep.duration_secs),
+                ),
+                None => ("em curso".to_owned(), format_duration(state.elapsed_secs())),
+            };
+
+            Row::new(vec![
+                Cell::from(d.label.as_str())
+                    .style(Style::new().fg(t.title).add_modifier(Modifier::BOLD)),
+                Cell::from(d.algorithm.as_str()).style(Style::new().fg(t.text)),
+                Cell::from(format!("{}/{}", d.folders_done, d.folders_total))
+                    .style(Style::new().fg(t.text)),
+                Cell::from(d.total_files().to_string()).style(Style::new().fg(t.text)),
+                Cell::from(format_bytes(d.total_saved_bytes()))
+                    .style(Style::new().fg(t.ok).add_modifier(Modifier::BOLD)),
+                Cell::from(delta_str).style(Style::new().fg(t.text)),
+                Cell::from(d.total_errors().to_string()).style(if d.total_errors() > 0 {
+                    Style::new().fg(t.warn)
+                } else {
+                    Style::new().fg(t.label)
+                }),
+                Cell::from(duration_str).style(Style::new().fg(t.label)),
+            ])
+        })
+        .collect();
+
+    let widths = [
+        Constraint::Length(8),
+        Constraint::Length(10),
+        Constraint::Length(10),
+        Constraint::Length(10),
+        Constraint::Length(14),
+        Constraint::Length(14),
+        Constraint::Length(7),
+        Constraint::Fill(1),
+    ];
+
+    let table = Table::new(rows, widths).header(header).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(t.border))
+            .title(Span::styled(
+                " Relatório Final por Disco ",
+                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+            )),
+    );
+    frame.render_widget(table, drives_area);
+
+    if let Some(final_rep) = &state.final_report {
+        let top = final_rep.top_folders_by_savings(50);
+        if top.is_empty() {
+            let empty_block = Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(t.border))
+                .title(Span::styled(
+                    " Top Pastas por Economia ",
+                    Style::new().fg(t.title).add_modifier(Modifier::BOLD),
+                ));
+            frame.render_widget(
+                Paragraph::new("Nenhum byte adicional foi economizado nesta execução (arquivos já estavam compactados ou sem ganho).")
+                    .style(Style::new().fg(t.label))
+                    .wrap(Wrap { trim: true })
+                    .block(empty_block),
+                top_area,
+            );
+        } else {
+            let f_header = Row::new(vec!["#", "Pasta", "Salvo", "Taxa", "Arqs", "Tempo"])
+                .style(Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
+
+            let skip = state.report_scroll.min(top.len().saturating_sub(1));
+            let f_rows: Vec<Row<'_>> = top
+                .iter()
+                .enumerate()
+                .skip(skip)
+                .map(|(i, f)| {
+                    Row::new(vec![
+                        Cell::from(format!("{}", i + 1)).style(Style::new().fg(t.label)),
+                        Cell::from(f.path.display().to_string()).style(Style::new().fg(t.text)),
+                        Cell::from(format_bytes(f.saved_bytes))
+                            .style(Style::new().fg(t.ok).add_modifier(Modifier::BOLD)),
+                        Cell::from(format!("{:.2}x", f.compression_ratio))
+                            .style(Style::new().fg(t.text)),
+                        Cell::from(f.files_compressed.to_string()).style(Style::new().fg(t.text)),
+                        Cell::from(format_duration(f.duration_secs))
+                            .style(Style::new().fg(t.label)),
+                    ])
+                })
+                .collect();
+
+            let f_widths = [
+                Constraint::Length(4),
+                Constraint::Fill(1),
+                Constraint::Length(13),
+                Constraint::Length(7),
+                Constraint::Length(9),
+                Constraint::Length(9),
+            ];
+
+            let f_table = Table::new(f_rows, f_widths).header(f_header).block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(t.border))
+                    .title(Span::styled(
+                        format!(" Top Pastas por Espaço Salvo ({}) ", top.len()),
+                        Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+                    )),
+            );
+            frame.render_widget(f_table, top_area);
+        }
+    } else {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(t.border))
+            .title(Span::styled(
+                " Top Pastas por Espaço Salvo ",
+                Style::new().fg(t.title).add_modifier(Modifier::BOLD),
+            ));
+        frame.render_widget(
+            Paragraph::new("Aguardando conclusão dos discos para consolidar o ranking final...")
+                .style(Style::new().fg(t.label))
+                .block(block),
+            top_area,
+        );
+    }
+}
+
+fn render_help_popup(frame: &mut Frame<'_>, area: Rect) {
+    let t = th();
+    let popup_area = area.centered(Constraint::Percentage(70), Constraint::Length(16));
+    frame.render_widget(Clear, popup_area);
+
+    let key = |k: &str| {
+        Span::styled(
+            format!("  {k:<22}"),
+            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
+        )
+    };
+    let desc = |d: &str| Span::styled(d.to_owned(), Style::new().fg(t.text));
+
+    let lines = vec![
+        Line::from(vec![
+            key("1..9 / Tab / ← →"),
+            desc("Trocar caixa de disco focada"),
+        ]),
+        Line::from(vec![
+            key("↑/↓  ou  k/j"),
+            desc("Rolar log da caixa focada (pausa follow)"),
+        ]),
+        Line::from(vec![
+            key("PgUp / PgDn / g / G"),
+            desc("Rolar página / topo ou fim do log"),
+        ]),
+        Line::from(vec![
+            key("f"),
+            desc("Retomar follow automático no fim do log"),
+        ]),
+        Line::from(vec![
+            key("z"),
+            desc("Zoom (maximizar/restaurar caixa focada)"),
+        ]),
+        Line::from(vec![
+            key("r"),
+            desc("Alternar entre Caixas de Log e Relatório"),
+        ]),
+        Line::from(vec![
+            key("t"),
+            desc("Trocar paleta de cores (default/nord/gruvbox/dracula/mono)"),
+        ]),
+        Line::from(vec![
+            key("m"),
+            desc("Ligar/desligar captura de mouse (seleção de texto)"),
+        ]),
+        Line::from(vec![
+            key("s"),
+            desc("Salvar relatório .txt (quando concluído)"),
+        ]),
+        Line::from(vec![
+            key("?  /  Esc"),
+            desc("Ajuda / fechar overlay ou sair do zoom"),
+        ]),
+        Line::from(vec![
+            key("q  /  Ctrl+C"),
+            desc("Cancelar com segurança (2x força saída)"),
+        ]),
+    ];
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(t.border_focus))
+        .title(Span::styled(
+            " Atalhos — compact-runner (Esc ou ? para fechar) ",
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+        ));
+
+    frame.render_widget(Paragraph::new(lines).block(block), popup_area);
+}
+
+fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let t = th();
+    let text = if state.show_help {
+        " [Esc/?] Fechar ajuda "
+    } else if state.all_done {
+        " [r] Logs/Relatório  [s] Salvar .txt  [1-9/Tab] Caixa  [t] Tema  [m] Mouse  [?] Ajuda  [q/Enter] Sair "
+    } else if state.cancelling {
+        " Encerrando processos compact.exe... (pressione q ou Ctrl+C novamente para saída imediata) "
+    } else {
+        " [1-9/Tab] Foco  [↑/↓] Rolar  [f] Follow  [z] Zoom  [r] Relatório  [t] Tema  [m] Mouse  [?] Ajuda  [q] Cancelar "
+    };
+
+    frame.render_widget(Paragraph::new(text).style(Style::new().fg(t.label)), area);
+}
+
+const fn status_short_tag(status: DriveRunStatus) -> &'static str {
+    match status {
+        DriveRunStatus::Pending => "WAIT",
+        DriveRunStatus::Running => "RUN",
+        DriveRunStatus::Completed => "DONE",
+        DriveRunStatus::Unavailable => "OFF",
+        DriveRunStatus::Cancelled => "STOP",
+    }
+}
+
+fn render_split_bar(ratio: f64, width: usize) -> (String, String) {
+    let filled = ((ratio.clamp(0.0, 1.0)) * width as f64).round() as usize;
+    let empty = width.saturating_sub(filled);
+    ("█".repeat(filled), "░".repeat(empty))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
+
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use crate::config::Algorithm;
+    use crate::discovery::{CompactMode, DrivePlan, FolderTask, RunMode};
+    use crate::runner::{CompactLogKind, CompactLogLine, RunnerEvent};
+
+    use super::*;
+
+    fn four_drive_state() -> AppState {
+        let plans = ["C", "D", "E", "F"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, letter)| {
+                let alg = if i == 0 {
+                    Algorithm::Xpress4k
+                } else {
+                    Algorithm::Lzx
+                };
+                DrivePlan {
+                    label: format!("{letter}:"),
+                    root_path: PathBuf::from(format!("{letter}:\\")),
+                    mode: RunMode::Compress(alg),
+                    available: true,
+                    initial_space: None,
+                    tasks: vec![FolderTask {
+                        drive_label: format!("{letter}:"),
+                        path: PathBuf::from(format!("{letter}:\\FolderA")),
+                        name: "FolderA".to_owned(),
+                        mode: CompactMode::StandardExe(alg),
+                        force: false,
+                    }],
+                    skipped_excluded: vec![],
+                    skipped_reparse: vec![],
+                    skipped_inaccessible: vec![],
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let mut app = AppState::new(&plans, true, "default");
+        app.apply_event(RunnerEvent::DriveStarted { drive_idx: 0 });
+        app.apply_event(RunnerEvent::FolderStarted {
+            drive_idx: 0,
+            folder_name: "FolderA".to_owned(),
+            path: r"C:\FolderA".to_owned(),
+            command: r#"(cd "C:\FolderA") compact /C /S /A /I /EXE:XPRESS4K"#.to_owned(),
+        });
+        app.apply_event(RunnerEvent::FolderDirCount {
+            drive_idx: 0,
+            dirs_total: 10,
+            counting_done: true,
+        });
+        app.apply_event(RunnerEvent::FolderProgress {
+            drive_idx: 0,
+            current_subdir: r"C:\FolderA\".to_owned(),
+            last_file: "sample.bin".to_owned(),
+            live_dirs_visited: 3,
+            live_files: 1,
+            live_saved_bytes: 524_288,
+            live_errors: 0,
+            log_lines: VecDeque::from([CompactLogLine {
+                text: "sample.bin 1048576 : 524288 = 2,0 to 1 [OK]".to_owned(),
+                kind: CompactLogKind::FileOk,
+            }]),
+        });
+        app
+    }
+
+    fn buffer_to_string(backend: &TestBackend) -> String {
+        let buf = backend.buffer();
+        let area = buf.area;
+        let mut out = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn renders_wide_140x40_with_all_four_drive_boxes_and_status_below() {
+        let mut app = four_drive_state();
+        let backend = TestBackend::new(140, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        assert_eq!(app.drive_rects.len(), 4);
+        let text = buffer_to_string(terminal.backend());
+        assert!(text.contains("[1] C: XPRESS4K"));
+        assert!(text.contains("[2] D: LZX"));
+        assert!(text.contains("[3] E: LZX"));
+        assert!(text.contains("[4] F: LZX"));
+        assert!(text.contains("sample.bin 1048576 : 524288"));
+        assert!(text.contains("3/10 · faltam 7"));
+        assert!(text.contains("Status da Run"));
+    }
+
+    #[test]
+    fn renders_standard_80x24_cleanly() {
+        let mut app = four_drive_state();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        let text = buffer_to_string(terminal.backend());
+        assert!(text.contains("C: XPRESS4K"));
+        assert!(text.contains("Status da Run"));
+    }
+
+    #[test]
+    fn renders_narrow_60x20_single_pane_with_tabs() {
+        let mut app = four_drive_state();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        assert_eq!(app.drive_rects.len(), 1);
+        let text = buffer_to_string(terminal.backend());
+        assert!(text.contains("[1] C:"));
+        assert!(text.contains("[2] D:"));
+        assert!(text.contains("Status da Run"));
+    }
+
+    #[test]
+    fn renders_too_small_40x10_without_panic() {
+        let mut app = four_drive_state();
+        let backend = TestBackend::new(40, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        let text = buffer_to_string(terminal.backend());
+        assert!(text.contains("terminal muito pequeno"));
+    }
+
+    #[test]
+    fn renders_help_popup_and_summary_view() {
+        let mut app = four_drive_state();
+        app.show_help = true;
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let help_text = buffer_to_string(terminal.backend());
+        assert!(help_text.contains("Atalhos"));
+
+        app.show_help = false;
+        app.toggle_report_view();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let report_text = buffer_to_string(terminal.backend());
+        assert!(report_text.contains("Relatório Final por Disco"));
+    }
+}

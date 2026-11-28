@@ -1,0 +1,34 @@
+# Changelog
+
+Todas as mudanças relevantes do projeto. Formato baseado em
+[Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
+[Versionamento Semântico](https://semver.org/lang/pt-BR/).
+
+## [0.1.0] - 2026-11-28
+
+### Adicionado
+
+- Execução paralela de `compact.exe` pasta por pasta em modo Administrador com 1 worker ativo por
+  disco (`C:`, `D:`, `E:`, `F:`) e encerramento seguro de processos filhos via Windows Job Object.
+- Configuração portátil `compact-runner.toml` carregada/gerada automaticamente na pasta do
+  executável, com regras por disco, regras por pasta (`[[folders]]`), exclusões de 1º nível e
+  exclusões aninhadas (expansão automática em torno de pastas excluídas do Windows em
+  `Program Files`, `Program Files (x86)` e `ProgramData`).
+- Menu inicial interativo na TUI:
+  - `[1]` compactar todas as pastas configuradas (padrão com `Enter`);
+  - `[2]` compactar pasta específica com suporte a colar caminho (`Ctrl+V`, `Win+V`, `Shift+Ins`,
+    botão direito), detecção automática do algoritmo do disco e rolagem horizontal do campo;
+  - `[3]` descompactar (`compact /U /S /A /I /EXE`) todas as pastas excluídas seguindo a
+    configuração (`--uncompact-excluded`);
+  - `[4]` sair.
+- Interface TUI com 1 caixa de log ao vivo por disco em execução, painel de status da run abaixo,
+  contador incremental em segundo plano de subpastas restantes (`visitadas/total · faltam N`),
+  5 temas de cor (tecla `t`, com suporte a `NO_COLOR`), zoom (`z`), mouse (`m`), ajuda (`?`) e
+  relatório final exportável em texto ou JSON.
+- Atualização automática via GitHub Releases usando WinHTTP (TLS nativo do Windows), verificação
+  obrigatória de SHA-256 e cabeçalho PE (`MZ`), troca atômica preservando `compact-runner.toml`.
+- Script auxiliar `scripts/uncompact-excluded.ps1` para descompressão alinhada ao
+  `compact-runner.toml` (com suporte a `-DryRun`).
+- Hardening para processo elevado: manifesto UAC `requireAdministrator`,
+  `/DEPENDENTLOADFLAG:0x800`, `SetDefaultDllDirectories(SYSTEM32)`, CRT estático (`+crt-static`)
+  e build determinístico sem vazamento de caminhos locais.
