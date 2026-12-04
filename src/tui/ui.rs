@@ -11,20 +11,23 @@ use ratatui::{
 use crate::report::{format_bytes, format_duration, format_signed_bytes};
 use crate::runner::CompactLogKind;
 
+use super::session::{MIN_HEIGHT, MIN_WIDTH, admin_badge, render_too_small};
 use super::state::{ActiveView, AppState, DriveRunStatus, DriveUiState};
-use super::theme::th;
+use super::theme::Theme;
 
-/// Hard floor dimensions below which we show an honest resize notice.
-pub const MIN_WIDTH: u16 = 50;
-pub const MIN_HEIGHT: u16 = 14;
 /// Narrow breakpoint below which multi-drive boxes collapse to a single tabbed pane.
 const NARROW_WIDTH: u16 = 80;
 
-pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
+pub fn render(frame: &mut Frame<'_>, state: &mut AppState, t: Theme) {
     state.drive_rects.clear();
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        render_too_small(frame, area);
+        render_too_small(
+            frame,
+            area,
+            t,
+            Some("redimensione a janela ou pressione q para sair"),
+        );
         return;
     }
 
@@ -41,15 +44,15 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
     .areas(area);
 
     match state.active_view {
-        ActiveView::LiveBoxes => render_drive_log_boxes(frame, main_area, state),
-        ActiveView::SummaryReport => render_summary_view(frame, main_area, state),
+        ActiveView::LiveBoxes => render_drive_log_boxes(frame, main_area, state, t),
+        ActiveView::SummaryReport => render_summary_view(frame, main_area, state, t),
     }
 
-    render_run_status_panel(frame, status_area, state);
-    render_footer(frame, footer_area, state);
+    render_run_status_panel(frame, status_area, state, t);
+    render_footer(frame, footer_area, state, t);
 
     if state.show_help {
-        render_help_popup(frame, area);
+        render_help_popup(frame, area, t);
     }
 }
 
@@ -59,43 +62,14 @@ fn status_panel_height(state: &AppState, total_height: u16) -> u16 {
     ideal.min(max_allowed)
 }
 
-fn render_too_small(frame: &mut Frame<'_>, area: Rect) {
-    let t = th();
-    let msg = vec![
-        Line::from(Span::styled(
-            "terminal muito pequeno",
-            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(Span::styled(
-            format!(
-                "mínimo: {}x{}  |  atual: {}x{}",
-                MIN_WIDTH, MIN_HEIGHT, area.width, area.height
-            ),
-            Style::new().fg(t.label),
-        )),
-        Line::from(Span::styled(
-            "redimensione a janela ou pressione q para sair",
-            Style::new().fg(t.label),
-        )),
-    ];
-    let h = (msg.len() as u16).min(area.height);
-    let r = Rect::new(
-        area.x,
-        area.y + area.height.saturating_sub(h) / 2,
-        area.width,
-        h,
-    );
-    frame.render_widget(Paragraph::new(msg).centered(), r);
-}
-
-fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppState) {
+fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, t: Theme) {
     if state.drives.is_empty() {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(th().border))
+            .border_style(Style::new().fg(t.border))
             .title(Span::styled(
                 " compact-runner ",
-                Style::new().fg(th().title).add_modifier(Modifier::BOLD),
+                Style::new().fg(t.title).add_modifier(Modifier::BOLD),
             ));
         frame.render_widget(
             Paragraph::new("Nenhum disco configurado.").block(block),
@@ -122,7 +96,7 @@ fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppStat
         };
 
         if visible.len() > 1 {
-            render_pane_tab_strip(frame, tabs_area, state, &visible, focused);
+            render_pane_tab_strip(frame, tabs_area, state, &visible, focused, t);
         }
 
         state.drive_rects.push((focused, box_area));
@@ -133,6 +107,7 @@ fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppStat
             &state.drives[focused],
             true,
             spinner,
+            t,
         );
         return;
     }
@@ -159,6 +134,7 @@ fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppStat
                 &state.drives[idx],
                 idx == focused,
                 spinner,
+                t,
             );
         }
     }
@@ -170,8 +146,8 @@ fn render_pane_tab_strip(
     state: &AppState,
     visible: &[usize],
     focused: usize,
+    t: Theme,
 ) {
-    let t = th();
     let mut spans = Vec::with_capacity(visible.len() * 2 + 1);
     for &idx in visible {
         let d = &state.drives[idx];
@@ -202,8 +178,8 @@ fn render_single_drive_log_box(
     drive: &DriveUiState,
     focused: bool,
     spinner: &str,
+    t: Theme,
 ) {
-    let t = th();
     let status_tag = match drive.status {
         DriveRunStatus::Pending => "WAIT".to_owned(),
         DriveRunStatus::Running => format!("{spinner} RUN"),
@@ -294,8 +270,7 @@ fn render_single_drive_log_box(
     frame.render_widget(List::new(items).block(block), area);
 }
 
-fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let t = th();
+fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: Theme) {
     let run_badge = if state.all_done {
         if state.cancelling {
             Span::styled(
@@ -324,11 +299,7 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
         )
     };
 
-    let admin_span = if state.elevated {
-        Span::styled("ADMIN", Style::new().fg(t.ok).add_modifier(Modifier::BOLD))
-    } else {
-        Span::styled("USER", Style::new().fg(t.warn).add_modifier(Modifier::BOLD))
-    };
+    let admin_span = admin_badge(state.elevated, t);
 
     let mut title_spans = vec![
         Span::styled(
@@ -350,7 +321,7 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
 
     let right_meta = format!(
         " tema: {} │ mouse: {} ",
-        state.theme_name,
+        t.name,
         if state.mouse_enabled { "on" } else { "off" }
     );
 
@@ -468,8 +439,7 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let t = th();
+fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: Theme) {
     let drive_rows_height = (state.drives.len() as u16 + 4).min(area.height / 2 + 2);
     let [drives_area, top_area] = Layout::vertical([
         Constraint::Length(drive_rows_height.max(6)),
@@ -634,8 +604,7 @@ fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     }
 }
 
-fn render_help_popup(frame: &mut Frame<'_>, area: Rect) {
-    let t = th();
+fn render_help_popup(frame: &mut Frame<'_>, area: Rect, t: Theme) {
     let popup_area = area.centered(Constraint::Percentage(70), Constraint::Length(16));
     frame.render_widget(Clear, popup_area);
 
@@ -706,8 +675,7 @@ fn render_help_popup(frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(Paragraph::new(lines).block(block), popup_area);
 }
 
-fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let t = th();
+fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: Theme) {
     let text = if state.show_help {
         " [Esc/?] Fechar ajuda "
     } else if state.all_done {
@@ -750,6 +718,8 @@ mod tests {
 
     use super::*;
 
+    use crate::tui::theme::DEFAULT as TEST_THEME;
+
     fn four_drive_state() -> AppState {
         let plans = ["C", "D", "E", "F"]
             .into_iter()
@@ -782,7 +752,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let mut app = AppState::new(&plans, true, "default");
+        let mut app = AppState::new(&plans, true);
         app.apply_event(RunnerEvent::DriveStarted { drive_idx: 0 });
         app.apply_event(RunnerEvent::FolderStarted {
             drive_idx: 0,
@@ -829,7 +799,7 @@ mod tests {
         let mut app = four_drive_state();
         let backend = TestBackend::new(140, 40);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
 
         assert_eq!(app.drive_rects.len(), 4);
         let text = buffer_to_string(terminal.backend());
@@ -851,7 +821,7 @@ mod tests {
         app.drives[0].status = DriveRunStatus::Completed;
         let backend = TestBackend::new(140, 40);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
 
         let shown: Vec<usize> = app.drive_rects.iter().map(|(idx, _)| *idx).collect();
         assert_eq!(shown, vec![1, 2, 3]);
@@ -870,7 +840,7 @@ mod tests {
         let mut app = four_drive_state();
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
 
         let text = buffer_to_string(terminal.backend());
         assert!(text.contains("C: XPRESS4K"));
@@ -882,7 +852,7 @@ mod tests {
         let mut app = four_drive_state();
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
 
         assert_eq!(app.drive_rects.len(), 1);
         let text = buffer_to_string(terminal.backend());
@@ -896,7 +866,7 @@ mod tests {
         let mut app = four_drive_state();
         let backend = TestBackend::new(40, 10);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
 
         let text = buffer_to_string(terminal.backend());
         assert!(text.contains("terminal muito pequeno"));
@@ -908,13 +878,13 @@ mod tests {
         app.show_help = true;
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
         let help_text = buffer_to_string(terminal.backend());
         assert!(help_text.contains("Atalhos"));
 
         app.show_help = false;
         app.toggle_report_view();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
         let report_text = buffer_to_string(terminal.backend());
         assert!(report_text.contains("Relatório Final por Disco"));
     }

@@ -1,40 +1,91 @@
-use std::borrow::Cow;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 
 #[cfg(windows)]
-use windows::Win32::{
-    Foundation::{BOOL, CloseHandle, HANDLE, HGLOBAL},
-    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
-    System::{
-        Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler},
-        DataExchange::{
-            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-        },
-        JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
-        },
-        LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
-        Memory::{GlobalLock, GlobalUnlock},
-        Threading::{
-            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+use windows::{
+    Win32::{
+        Foundation::{BOOL, CloseHandle, HANDLE, HGLOBAL},
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        Storage::FileSystem::GetDiskFreeSpaceExW,
+        System::{
+            Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler},
+            DataExchange::{
+                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            },
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                SetInformationJobObject,
+            },
+            LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
+            Memory::{GlobalLock, GlobalUnlock},
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SET_QUOTA,
+                PROCESS_TERMINATE,
+            },
         },
     },
+    core::HSTRING,
 };
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct DiskSpaceSnapshot {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+#[cfg(windows)]
+pub fn query_disk_space(path: &Path) -> Option<DiskSpaceSnapshot> {
+    let wide = HSTRING::from(path.as_os_str());
+    let mut free_available = 0u64;
+    let mut total_bytes = 0u64;
+    let mut total_free = 0u64;
+
+    // SAFETY: `wide` is null-terminated UTF-16 and all output pointers are valid local u64s.
+    unsafe {
+        GetDiskFreeSpaceExW(
+            &wide,
+            Some(&raw mut free_available),
+            Some(&raw mut total_bytes),
+            Some(&raw mut total_free),
+        )
+        .ok()?;
+    }
+
+    Some(DiskSpaceSnapshot {
+        total_bytes,
+        free_bytes: total_free,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn query_disk_space(_path: &Path) -> Option<DiskSpaceSnapshot> {
+    None
+}
 
 /// Global stop flag triggered by Windows console control events (Ctrl+Break, window close).
 static CONSOLE_STOP: AtomicBool = AtomicBool::new(false);
-
-pub fn console_stop_requested() -> bool {
-    CONSOLE_STOP.load(Ordering::SeqCst)
-}
+static CONSOLE_STOP_NOTIFY: Notify = Notify::const_new();
 
 pub fn reset_console_stop() {
     CONSOLE_STOP.store(false, Ordering::SeqCst);
+}
+
+pub async fn wait_console_stop() {
+    loop {
+        let notified = CONSOLE_STOP_NOTIFY.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if CONSOLE_STOP.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        notified.await;
+    }
 }
 
 /// Hardens DLL resolution for elevated processes.
@@ -58,31 +109,18 @@ pub fn install_console_ctrl_handler() {
             CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT
         ) {
             CONSOLE_STOP.store(true, Ordering::SeqCst);
+            CONSOLE_STOP_NOTIFY.notify_waiters();
             return BOOL(1);
         }
         BOOL(0)
     }
 
-    // SAFETY: `handler` has extern "system" ABI and only performs an atomic store.
+    // SAFETY: `handler` has extern "system" ABI and only performs an atomic store and waiter wakeup.
     let _ = unsafe { SetConsoleCtrlHandler(Some(handler), true) };
 }
 
 #[cfg(not(windows))]
 pub fn install_console_ctrl_handler() {}
-
-/// Replaces control characters from external output (`compact.exe`, file names) with `?`
-/// so rogue escape sequences or carriage returns can never corrupt the TUI screen.
-/// Uses `Cow` to avoid allocating when the input already contains no control characters.
-pub fn printable(s: &str) -> Cow<'_, str> {
-    if !s.chars().any(char::is_control) {
-        return Cow::Borrowed(s);
-    }
-    Cow::Owned(
-        s.chars()
-            .map(|c| if c.is_control() { '?' } else { c })
-            .collect(),
-    )
-}
 
 /// Non-blocking single attempt to read `CF_UNICODETEXT` from the Windows clipboard.
 #[cfg(windows)]
@@ -274,17 +312,5 @@ impl ChildJobObject {
 
     pub fn assign_pid(&self, _pid: u32) -> Result<()> {
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn printable_strips_escape_and_control_chars() {
-        assert_eq!(printable("normal.txt"), "normal.txt");
-        assert_eq!(printable("\x1b[31mred\r\n"), "?[31mred??");
-        assert_eq!(printable("Ação 100%"), "Ação 100%");
     }
 }

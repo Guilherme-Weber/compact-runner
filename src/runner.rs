@@ -1,25 +1,29 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use chrono::{DateTime, Local};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_incremental};
-use crate::disk_info::{DiskSpaceSnapshot, query_disk_space};
-use crate::elevation::{ChildJobObject, printable};
 use crate::parser::{FolderParseAccumulator, ParsedLine};
-use crate::report::{DriveReport, FolderReport, FolderStatus, free_space_delta};
+use crate::platform::{ChildJobObject, DiskSpaceSnapshot, query_disk_space};
+use crate::report::{
+    DriveReport, FinalReport, FolderReport, FolderStatus, free_space_delta, printable,
+};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Maximum buffered lines flushed per tick so huge folders never flood the UI channel.
 const MAX_BATCH_LINES: usize = 64;
+const MAX_STDERR_LINES: usize = 32;
 
 /// Semantic kind of a raw output line from `compact.exe` for per-drive log boxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +80,111 @@ pub enum RunnerEvent {
     },
 }
 
+#[derive(Debug)]
+pub enum RunStep {
+    Event(Box<RunnerEvent>),
+    AllWorkersDone,
+}
+
+/// Coordinates per-drive worker tasks, cancellation, event streaming, and `FinalReport` assembly
+/// for both `--no-tui` (`run_plain`) and interactive TUI (`run_tui`).
+pub struct ActiveRun {
+    started_at_wall: DateTime<Local>,
+    started_instant: Instant,
+    elevated: bool,
+    rx: mpsc::UnboundedReceiver<RunnerEvent>,
+    rx_closed: bool,
+    cancel: CancellationToken,
+    workers: JoinSet<(usize, DriveReport)>,
+    collected: Vec<Option<DriveReport>>,
+    workers_finished: bool,
+}
+
+impl ActiveRun {
+    pub fn start(plans: Vec<DrivePlan>, elevated: bool, job: &Arc<ChildJobObject>) -> Self {
+        let drive_count = plans.len();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let workers = spawn_drive_workers(plans, &tx, &cancel, job);
+
+        Self {
+            started_at_wall: Local::now(),
+            started_instant: Instant::now(),
+            elevated,
+            rx,
+            rx_closed: false,
+            cancel,
+            workers,
+            collected: vec![None; drive_count],
+            workers_finished: drive_count == 0,
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    pub const fn is_finished(&self) -> bool {
+        self.workers_finished
+    }
+
+    pub fn try_recv_event(&mut self) -> Option<RunnerEvent> {
+        self.rx.try_recv().ok()
+    }
+
+    /// Advances the run by yielding the next worker event or signaling once all workers finish.
+    pub async fn next_step(&mut self) -> RunStep {
+        if self.workers_finished {
+            return RunStep::AllWorkersDone;
+        }
+        loop {
+            tokio::select! {
+                maybe_ev = self.rx.recv(), if !self.rx_closed => {
+                    match maybe_ev {
+                        Some(ev) => return RunStep::Event(Box::new(ev)),
+                        None => self.rx_closed = true,
+                    }
+                }
+                Some(res) = self.workers.join_next() => {
+                    if let Ok((idx, report)) = res
+                        && let Some(slot) = self.collected.get_mut(idx)
+                    {
+                        *slot = Some(report);
+                    }
+                    if self.workers.is_empty() {
+                        self.workers_finished = true;
+                        return RunStep::AllWorkersDone;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn build_report(&self, force_cancelled: bool) -> FinalReport {
+        let drives: Vec<DriveReport> = self.collected.iter().flatten().cloned().collect();
+        FinalReport {
+            started_at: self.started_at_wall,
+            finished_at: Local::now(),
+            total_duration_secs: self.started_instant.elapsed().as_secs_f64(),
+            cancelled: force_cancelled || self.cancel.is_cancelled(),
+            elevated: self.elevated,
+            drives,
+        }
+    }
+
+    pub fn abort_remaining(&mut self) {
+        self.cancel.cancel();
+        self.workers.abort_all();
+        self.workers_finished = true;
+    }
+}
+
 /// Spawns one concurrent worker task per drive. Each worker runs folders sequentially.
-pub fn spawn_drive_workers(
+fn spawn_drive_workers(
     plans: Vec<DrivePlan>,
     tx: &mpsc::UnboundedSender<RunnerEvent>,
     cancel: &CancellationToken,
@@ -227,6 +334,13 @@ async fn run_drive_worker(
     report
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProcessExit {
+    Success,
+    Code(Option<i32>),
+    WaitFailed,
+}
+
 async fn run_single_folder(
     drive_idx: usize,
     task: &FolderTask,
@@ -235,11 +349,7 @@ async fn run_single_folder(
     job: &Arc<ChildJobObject>,
 ) -> FolderReport {
     let start = Instant::now();
-    let alg_name = match task.mode {
-        CompactMode::StandardExe(alg) => alg.to_string(),
-        CompactMode::CompactOs => "CompactOS".to_owned(),
-        CompactMode::UncompressExe => "UNCOMPACT".to_owned(),
-    };
+    let alg_name = task.mode.to_string();
 
     // Count subdirectories concurrently so compact.exe starts immediately with zero delay.
     let count_cancel = cancel.child_token();
@@ -288,10 +398,7 @@ async fn run_single_folder(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    if matches!(
-        task.mode,
-        CompactMode::StandardExe(_) | CompactMode::UncompressExe
-    ) {
+    if walks_tree {
         cmd.current_dir(&task.path);
     }
 
@@ -333,6 +440,69 @@ async fn run_single_folder(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
+    execute_folder_streams(
+        drive_idx,
+        task,
+        stdout,
+        stderr,
+        tx,
+        cancel,
+        start,
+        move |mut was_cancelled| async move {
+            let exit = if was_cancelled {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                ProcessExit::WaitFailed
+            } else {
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        was_cancelled = true;
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        ProcessExit::WaitFailed
+                    }
+                    status = child.wait() => match status {
+                        Ok(st) if st.success() => ProcessExit::Success,
+                        Ok(st) => ProcessExit::Code(st.code()),
+                        Err(_) => ProcessExit::WaitFailed,
+                    }
+                }
+            };
+
+            // Stop the background directory counter immediately once compact.exe finishes.
+            count_cancel.cancel();
+            if let Some(h) = counter_handle {
+                let _ = h.await;
+            }
+
+            (was_cancelled, exit)
+        },
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal stream-driven folder runner separating process launch from parsing/batching"
+)]
+async fn execute_folder_streams<O, E, F, Fut>(
+    drive_idx: usize,
+    task: &FolderTask,
+    stdout: Option<O>,
+    stderr: Option<E>,
+    tx: &mpsc::UnboundedSender<RunnerEvent>,
+    cancel: &CancellationToken,
+    start: Instant,
+    finish_process: F,
+) -> FolderReport
+where
+    O: AsyncRead + Unpin,
+    E: AsyncRead + Unpin + Send + 'static,
+    F: FnOnce(bool) -> Fut,
+    Fut: Future<Output = (bool, ProcessExit)>,
+{
+    let alg_name = task.mode.to_string();
+
     // Drain stderr concurrently so the child can never block on a full pipe,
     // and collect error messages to surface inside the drive's log box.
     let stderr_handle = tokio::spawn(async move {
@@ -350,7 +520,7 @@ async fn run_single_folder(
                         let trimmed = printable(text.trim());
                         if !trimmed.is_empty() {
                             err_count = err_count.saturating_add(1);
-                            if err_lines.len() < 32 {
+                            if err_lines.len() < MAX_STDERR_LINES {
                                 err_lines.push(CompactLogLine {
                                     text: format!("[ERR] {trimmed}"),
                                     kind: CompactLogKind::FileErr,
@@ -378,12 +548,11 @@ async fn run_single_folder(
             tokio::select! {
                 _ = cancel.cancelled() => {
                     was_cancelled = true;
-                    let _ = child.kill().await;
                     break;
                 }
                 read_res = reader.read_until(b'\n', &mut buf) => {
                     match read_res {
-                        Ok(0) => break,
+                        Ok(0) | Err(_) => break,
                         Ok(_) => {
                             let text = String::from_utf8_lossy(&buf);
                             let trimmed = printable(text.trim());
@@ -423,37 +592,22 @@ async fn run_single_folder(
                                 });
                             }
                         }
-                        Err(_) => break,
                     }
                 }
             }
         }
     }
 
-    let exit_status = if was_cancelled {
-        let _ = child.wait().await;
-        None
-    } else {
-        tokio::select! {
-            _ = cancel.cancelled() => {
-                was_cancelled = true;
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                None
-            }
-            status = child.wait() => status.ok(),
-        }
-    };
-
-    // Stop the background directory counter immediately once compact.exe finishes.
-    count_cancel.cancel();
-    if let Some(h) = counter_handle {
-        let _ = h.await;
-    }
+    let (was_cancelled, exit_status) = finish_process(was_cancelled).await;
 
     let (stderr_errors, stderr_lines) = stderr_handle.await.unwrap_or((0, Vec::new()));
-    acc.error_count = acc.error_count.saturating_add(stderr_errors);
-    pending_logs.extend(stderr_lines);
+    acc.add_external_errors(stderr_errors);
+    for line in stderr_lines {
+        if pending_logs.len() >= MAX_BATCH_LINES {
+            pending_logs.pop_front();
+        }
+        pending_logs.push_back(line);
+    }
 
     if !pending_logs.is_empty() {
         let _ = tx.send(RunnerEvent::FolderProgress {
@@ -473,11 +627,14 @@ async fn run_single_folder(
     } else {
         match exit_status {
             // compact.exe with /I may exit non-zero if locked files were skipped while others succeeded.
-            Some(st) if st.success() || acc.summary_files.is_some() => FolderStatus::Completed,
-            Some(st) => {
-                FolderStatus::Failed(format!("compact.exe retornou código {:?}", st.code()))
+            ProcessExit::Success => FolderStatus::Completed,
+            ProcessExit::Code(_) if acc.summary_files.is_some() => FolderStatus::Completed,
+            ProcessExit::Code(code) => {
+                FolderStatus::Failed(format!("compact.exe retornou código {code:?}"))
             }
-            None => FolderStatus::Failed("Falha ao aguardar compact.exe".to_owned()),
+            ProcessExit::WaitFailed => {
+                FolderStatus::Failed("Falha ao aguardar compact.exe".to_owned())
+            }
         }
     };
 
@@ -512,47 +669,273 @@ const fn classify_log_kind(parsed: &ParsedLine) -> CompactLogKind {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::io::Cursor;
+    use std::path::PathBuf;
 
-    use crate::config::{Algorithm, AppConfig};
-    use crate::discovery::discover_target_dir_plan;
+    use tokio::io::AsyncWriteExt;
+
+    use crate::config::Algorithm;
+    use crate::discovery::RunMode;
 
     use super::*;
 
+    fn sample_task(name: &str) -> FolderTask {
+        FolderTask {
+            drive_label: "C:".to_owned(),
+            path: PathBuf::from(format!(r"C:\{name}")),
+            name: name.to_owned(),
+            mode: CompactMode::StandardExe(Algorithm::Lzx),
+            force: false,
+            recursive: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_runner_parses_progress_and_completes() {
+        let stdout_data = b"\
+ Compressing files in C:\\Demo\\
+big.bin  1048576 : 524288 = 2.0 to 1 [OK]
+1 files within 1 directories were compressed.
+1.048.576 total bytes of data are stored in 524.288 bytes.
+The compression ratio is 2,0 to 1.
+";
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task = sample_task("Demo");
+
+        let report = execute_folder_streams(
+            0,
+            &task,
+            Some(Cursor::new(stdout_data.as_slice())),
+            Some(Cursor::new(b"" as &[u8])),
+            &tx,
+            &cancel,
+            Instant::now(),
+            |was_cancelled| async move { (was_cancelled, ProcessExit::Success) },
+        )
+        .await;
+
+        assert_eq!(report.status, FolderStatus::Completed);
+        assert_eq!(report.files_compressed, 1);
+        assert_eq!(report.directories_scanned, 1);
+        assert_eq!(report.saved_bytes, 524_288);
+
+        let mut saw_progress = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, RunnerEvent::FolderProgress { .. }) {
+                saw_progress = true;
+            }
+        }
+        assert!(saw_progress);
+    }
+
+    #[tokio::test]
+    async fn stream_runner_treats_nonzero_exit_with_summary_as_completed_and_without_as_failed() {
+        let with_summary = b"1 files within 1 directories were compressed.\n";
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task = sample_task("SlashI");
+
+        let ok_rep = execute_folder_streams(
+            0,
+            &task,
+            Some(Cursor::new(with_summary.as_slice())),
+            Some(tokio::io::empty()),
+            &tx,
+            &cancel,
+            Instant::now(),
+            |c| async move { (c, ProcessExit::Code(Some(1))) },
+        )
+        .await;
+        assert_eq!(ok_rep.status, FolderStatus::Completed);
+
+        let fail_rep = execute_folder_streams(
+            0,
+            &task,
+            Some(Cursor::new(b"Access is denied.\n".as_slice())),
+            Some(tokio::io::empty()),
+            &tx,
+            &cancel,
+            Instant::now(),
+            |c| async move { (c, ProcessExit::Code(Some(5))) },
+        )
+        .await;
+        assert!(matches!(fail_rep.status, FolderStatus::Failed(ref m) if m.contains("Some(5)")));
+    }
+
+    #[tokio::test]
+    async fn stream_runner_merges_stderr_errors_and_caps_logged_lines_at_32() {
+        let mut err_buf = String::new();
+        for i in 0..40 {
+            use std::fmt::Write as _;
+            let _ = writeln!(err_buf, "stderr err {i}");
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task = sample_task("StderrCap");
+
+        let report = execute_folder_streams(
+            0,
+            &task,
+            Some(tokio::io::empty()),
+            Some(Cursor::new(err_buf.into_bytes())),
+            &tx,
+            &cancel,
+            Instant::now(),
+            |c| async move { (c, ProcessExit::Success) },
+        )
+        .await;
+
+        assert_eq!(report.error_count, 40);
+        let mut err_logged = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if let RunnerEvent::FolderProgress { log_lines, .. } = ev {
+                err_logged += log_lines
+                    .iter()
+                    .filter(|l| l.kind == CompactLogKind::FileErr)
+                    .count();
+            }
+        }
+        assert_eq!(err_logged, MAX_STDERR_LINES);
+    }
+
+    #[tokio::test]
+    async fn stream_runner_handles_mid_stream_cancellation_and_preserves_dirs() {
+        let (mut writer, reader) = tokio::io::duplex(1024);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task = sample_task("Cancel");
+
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            let _ = writer
+                .write_all(b" Compressing files in C:\\Cancel\\Sub\\\n")
+                .await;
+            let _ = writer.flush().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel_trigger.cancel();
+            // Keep writer alive briefly so select! reacts to cancel rather than EOF.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+
+        let report = execute_folder_streams(
+            0,
+            &task,
+            Some(reader),
+            Some(tokio::io::empty()),
+            &tx,
+            &cancel,
+            Instant::now(),
+            |c| async move { (c, ProcessExit::WaitFailed) },
+        )
+        .await;
+
+        assert_eq!(report.status, FolderStatus::Cancelled);
+        assert_eq!(report.directories_scanned, 1);
+    }
+
+    #[tokio::test]
+    async fn stream_runner_caps_pending_batch_at_64_lines() {
+        let mut out_buf = String::new();
+        for i in 0..80 {
+            use std::fmt::Write as _;
+            let _ = writeln!(out_buf, "file_{i}.bin  100 : 50 = 2.0 to 1 [OK]");
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task = sample_task("Batch");
+
+        let _ = execute_folder_streams(
+            0,
+            &task,
+            Some(Cursor::new(out_buf.into_bytes())),
+            Some(tokio::io::empty()),
+            &tx,
+            &cancel,
+            Instant::now(),
+            |c| async move { (c, ProcessExit::Success) },
+        )
+        .await;
+
+        let mut total_lines = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if let RunnerEvent::FolderProgress { log_lines, .. } = ev {
+                assert!(log_lines.len() <= MAX_BATCH_LINES);
+                total_lines += log_lines.len();
+            }
+        }
+        // First line flushes immediately (past-due last_emit); remaining 79 fit into <= 64 ring buffer.
+        assert!(total_lines <= 65);
+    }
+
+    #[tokio::test]
+    async fn unavailable_drive_worker_short_circuits_cleanly() {
+        let plan = DrivePlan {
+            label: "Z:".to_owned(),
+            root_path: PathBuf::from(r"Z:\"),
+            mode: RunMode::Compress(Algorithm::Lzx),
+            available: false,
+            initial_space: None,
+            tasks: vec![],
+            skipped_excluded: vec!["System".to_owned()],
+            skipped_reparse: vec![],
+            skipped_inaccessible: vec![],
+            warnings: vec![],
+        };
+        let job = Arc::new(ChildJobObject::new().unwrap());
+        let mut run = ActiveRun::start(vec![plan], false, &job);
+        while !matches!(run.next_step().await, RunStep::AllWorkersDone) {}
+        assert!(run.is_finished());
+        let rep = run.build_report(false);
+        assert_eq!(rep.drives.len(), 1);
+        assert!(!rep.drives[0].available);
+        assert_eq!(rep.drives[0].skipped_excluded, vec!["System"]);
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     async fn parallel_workers_emit_per_drive_logs_and_save_space() {
         let base = std::env::temp_dir().join(format!("compact_runner_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base);
 
         let drive_a = base.join("DriveA");
         let drive_b = base.join("DriveB");
-        fs::create_dir_all(drive_a.join("Pasta1")).unwrap();
-        fs::create_dir_all(drive_b.join("Pasta2")).unwrap();
+        std::fs::create_dir_all(drive_a.join("Pasta1")).unwrap();
+        std::fs::create_dir_all(drive_b.join("Pasta2")).unwrap();
 
         let payload = "Compactacao NTFS paralela em Rust! ".repeat(4_000);
-        fs::write(drive_a.join("Pasta1").join("a.txt"), &payload).unwrap();
-        fs::write(drive_b.join("Pasta2").join("b.txt"), &payload).unwrap();
+        std::fs::write(drive_a.join("Pasta1").join("a.txt"), &payload).unwrap();
+        std::fs::write(drive_b.join("Pasta2").join("b.txt"), &payload).unwrap();
 
-        let cfg = AppConfig::default();
-        let plans = vec![
-            discover_target_dir_plan(&drive_a, Algorithm::Xpress4k, &cfg, false),
-            discover_target_dir_plan(&drive_b, Algorithm::Lzx, &cfg, false),
-        ];
+        let cfg = crate::config::AppConfig::default();
+        let mut plans = crate::discovery::plan_run(
+            crate::discovery::PlanRequest::TargetDir {
+                path: &drive_a,
+                algorithm: Algorithm::Xpress4k,
+                force: false,
+            },
+            &cfg,
+        )
+        .unwrap();
+        plans.extend(
+            crate::discovery::plan_run(
+                crate::discovery::PlanRequest::TargetDir {
+                    path: &drive_b,
+                    algorithm: Algorithm::Lzx,
+                    force: false,
+                },
+                &cfg,
+            )
+            .unwrap(),
+        );
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let cancel = CancellationToken::new();
         let job = Arc::new(ChildJobObject::new().unwrap());
-
-        let mut workers = spawn_drive_workers(plans, &tx, &cancel, &job);
-        let mut reports = Vec::new();
-        while let Some(res) = workers.join_next().await {
-            reports.push(res.unwrap());
-        }
+        let mut run = ActiveRun::start(plans, true, &job);
 
         let mut log_counts = [0usize; 2];
-        while let Ok(ev) = rx.try_recv() {
+        let mut count_event = |ev: RunnerEvent| {
             if let RunnerEvent::FolderProgress {
                 drive_idx,
                 log_lines,
@@ -561,14 +944,26 @@ mod tests {
             {
                 log_counts[drive_idx] += log_lines.len();
             }
+        };
+        loop {
+            match run.next_step().await {
+                RunStep::Event(ev) => count_event(*ev),
+                RunStep::AllWorkersDone => {
+                    while let Some(ev) = run.try_recv_event() {
+                        count_event(ev);
+                    }
+                    break;
+                }
+            }
         }
 
-        let _ = fs::remove_dir_all(&base);
+        let final_report = run.build_report(false);
+        let _ = std::fs::remove_dir_all(&base);
 
-        assert_eq!(reports.len(), 2);
+        assert_eq!(final_report.drives.len(), 2);
         assert!(log_counts[0] > 0, "expected live log lines for drive 0");
         assert!(log_counts[1] > 0, "expected live log lines for drive 1");
-        for (_, rep) in reports {
+        for rep in &final_report.drives {
             assert_eq!(rep.folders_completed, 1);
             assert_eq!(rep.files_compressed, 1);
             assert!(rep.saved_bytes > 0);

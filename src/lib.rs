@@ -1,13 +1,12 @@
 mod cli;
 mod config;
 mod discovery;
-mod disk_info;
-mod elevation;
 /// Alvos do `cargo fuzz` (fora do binário publicado).
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz_api;
 mod parser;
+mod platform;
 mod report;
 mod runner;
 mod tui;
@@ -17,26 +16,21 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::{Result, bail};
 use chrono::Local;
 use clap::Parser;
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
-use crate::cli::CliArgs;
-use crate::config::{AppConfig, DEFAULT_CONFIG_FILENAME, exe_config_path, normalize_drive_letter};
-use crate::discovery::{
-    DrivePlan, RunMode, discover_drive_plan, discover_excluded_uncompress_plans,
-    discover_single_folder_plan, discover_target_dir_plan,
-};
-use crate::elevation::{
+use crate::cli::{CliArgs, LaunchMode};
+use crate::config::{AppConfig, DEFAULT_CONFIG_FILENAME, exe_config_path};
+use crate::discovery::{DrivePlan, PlanRequest, RunMode, plan_run};
+use crate::platform::{
     ChildJobObject, ensure_elevated, harden_dll_search, install_console_ctrl_handler,
-    reset_console_stop,
+    reset_console_stop, wait_console_stop,
 };
-use crate::report::{DriveReport, FinalReport, FolderStatus, format_bytes, format_duration};
-use crate::runner::{RunnerEvent, spawn_drive_workers};
+use crate::report::{FinalReport, FolderStatus, format_bytes, format_duration};
+use crate::runner::{ActiveRun, RunStep, RunnerEvent};
+use crate::tui::TerminalSession;
 use crate::tui::menu::MenuOutcome;
 
 pub async fn run() -> Result<ExitCode> {
@@ -63,67 +57,104 @@ pub async fn run() -> Result<ExitCode> {
     }
 
     let elevated = ensure_elevated(args.allow_non_admin, args.dry_run)?;
-
-    if args.dry_run {
-        let plans = build_plans(&args, &cfg)?;
-        print_dry_run(&plans, cfg_source.as_deref(), elevated);
-        return Ok(ExitCode::SUCCESS);
-    }
-
     let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let use_plain = args.no_tui || !interactive_tty;
 
-    let skip_menu = use_plain
-        || args.run_all
-        || args.uncompact_excluded
-        || args.target_dir.is_some()
-        || args.drives.is_some();
+    let (plans, use_plain, mut session) = match args.resolve_launch_mode(interactive_tty) {
+        LaunchMode::InitConfig => unreachable!("tratado acima"),
+        LaunchMode::DryRun => {
+            let plans = plan_run(plan_request_from_args(&args), &cfg)?;
+            print_dry_run(&plans, cfg_source.as_deref(), elevated);
+            return Ok(ExitCode::SUCCESS);
+        }
+        LaunchMode::NonInteractiveError => {
+            eprintln!("error: stdin/stdout não é um terminal interativo para exibir o menu");
+            eprintln!(
+                "hint: passe --run-all --no-tui ou --uncompact-excluded --no-tui para execução automatizada"
+            );
+            return Ok(ExitCode::from(2));
+        }
+        LaunchMode::DirectRun { use_plain } => {
+            let plans = plan_run(plan_request_from_args(&args), &cfg)?;
+            let session = if use_plain {
+                None
+            } else {
+                Some(TerminalSession::enter()?)
+            };
+            (plans, use_plain, session)
+        }
+        LaunchMode::InteractiveMenu => {
+            let mut session = TerminalSession::enter()?;
+            let menu_res = tui::menu::run_startup_menu(
+                &mut session,
+                &cfg,
+                cfg_source.as_deref(),
+                elevated,
+                !args.no_update,
+            )
+            .await;
+            let outcome = match menu_res {
+                Ok(out) => out,
+                Err(err) => {
+                    session.close().await;
+                    return Err(err);
+                }
+            };
 
-    if !interactive_tty
-        && !args.run_all
-        && !args.uncompact_excluded
-        && !args.no_tui
-        && args.target_dir.is_none()
-        && args.drives.is_none()
-    {
-        eprintln!("error: stdin/stdout não é um terminal interativo para exibir o menu");
-        eprintln!(
-            "hint: passe --run-all --no-tui ou --uncompact-excluded --no-tui para execução automatizada"
-        );
-        return Ok(ExitCode::from(2));
-    }
+            let plans_res = match outcome {
+                MenuOutcome::RunAll => plan_run(plan_request_from_args(&args), &cfg),
+                MenuOutcome::RunSingleFolder { path, algorithm } => plan_run(
+                    PlanRequest::SingleFolder {
+                        path: &path,
+                        algorithm,
+                        force: args.force,
+                    },
+                    &cfg,
+                ),
+                MenuOutcome::UncompactExcluded => plan_run(
+                    PlanRequest::UncompactExcluded {
+                        filter_drives: None,
+                    },
+                    &cfg,
+                ),
+                MenuOutcome::RestartForUpdate(pending) => {
+                    session.close().await;
+                    println!("Atualização concluída — reiniciando compact-runner...");
+                    let status = pending.relaunch()?;
+                    let code = u8::try_from(status.code().unwrap_or(0)).unwrap_or(1);
+                    return Ok(ExitCode::from(code));
+                }
+                MenuOutcome::Quit => {
+                    session.close().await;
+                    return Ok(ExitCode::SUCCESS);
+                }
+            };
 
-    let plans = if skip_menu {
-        build_plans(&args, &cfg)?
-    } else {
-        match tui::menu::run_startup_menu(&cfg, cfg_source.as_deref(), elevated, !args.no_update)
-            .await?
-        {
-            MenuOutcome::RunAll => build_plans(&args, &cfg)?,
-            MenuOutcome::RunSingleFolder { path, algorithm } => {
-                vec![discover_single_folder_plan(&path, algorithm, args.force)]
+            match plans_res {
+                Ok(plans) => (plans, false, Some(session)),
+                Err(err) => {
+                    session.close().await;
+                    return Err(err);
+                }
             }
-            MenuOutcome::UncompactExcluded => discover_excluded_uncompress_plans(&cfg, None),
-            MenuOutcome::RestartForUpdate(pending) => {
-                println!("Atualização concluída — reiniciando compact-runner...");
-                let status = pending.relaunch()?;
-                let code = u8::try_from(status.code().unwrap_or(0)).unwrap_or(1);
-                return Ok(ExitCode::from(code));
-            }
-            MenuOutcome::Quit => return Ok(ExitCode::SUCCESS),
         }
     };
 
     if plans.is_empty() {
+        if let Some(s) = session.take() {
+            s.close().await;
+        }
         bail!("Nenhum disco ou pasta selecionado para execução.");
     }
 
     let job = Arc::new(ChildJobObject::new()?);
 
     let report = if use_plain {
-        run_plain(plans, elevated, job).await?
+        run_plain(plans, elevated, &job).await
     } else {
-        tui::run_tui(plans, elevated, job).await?
+        let mut s = session.take().expect("TUI session initialized");
+        let res = tui::run_tui(&mut s, plans, elevated, job).await;
+        s.close().await;
+        res?
     };
 
     // Always print the consolidated plain-text report to stdout when finished
@@ -142,65 +173,23 @@ pub async fn run() -> Result<ExitCode> {
     }
 }
 
-fn build_plans(args: &CliArgs, cfg: &AppConfig) -> Result<Vec<DrivePlan>> {
+fn plan_request_from_args(args: &CliArgs) -> PlanRequest<'_> {
     if let Some(target_dir) = &args.target_dir {
-        if !target_dir.is_dir() {
-            bail!(
-                "O diretório informado em --target-dir não existe: {}",
-                target_dir.display()
-            );
-        }
-        return Ok(vec![discover_target_dir_plan(
-            target_dir,
-            args.algorithm,
-            cfg,
-            args.force,
-        )]);
+        return PlanRequest::TargetDir {
+            path: target_dir,
+            algorithm: args.algorithm,
+            force: args.force,
+        };
     }
-
-    let filter_letters: Option<Vec<char>> = match &args.drives {
-        Some(list) => {
-            let mut letters = Vec::with_capacity(list.len());
-            for raw in list {
-                letters.push(normalize_drive_letter(raw)?);
-            }
-            Some(letters)
-        }
-        None => None,
-    };
-
     if args.uncompact_excluded {
-        return Ok(discover_excluded_uncompress_plans(
-            cfg,
-            filter_letters.as_deref(),
-        ));
+        return PlanRequest::UncompactExcluded {
+            filter_drives: args.drives.as_deref(),
+        };
     }
-
-    let mut plans = Vec::new();
-    for drive_cfg in &cfg.drives {
-        let letter = drive_cfg.normalized_letter()?;
-        if let Some(ref allowed) = filter_letters
-            && !allowed.contains(&letter)
-        {
-            continue;
-        }
-        plans.push(discover_drive_plan(drive_cfg, cfg, args.force)?);
+    PlanRequest::All {
+        filter_drives: args.drives.as_deref(),
+        force: args.force,
     }
-
-    if plans.is_empty()
-        && let Some(allowed) = filter_letters
-    {
-        bail!(
-            "Nenhum dos discos solicitados ({}) está configurado em [[drives]].",
-            allowed
-                .iter()
-                .map(|c| format!("{c}:"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-
-    Ok(plans)
 }
 
 fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elevated: bool) {
@@ -285,16 +274,12 @@ fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elev
 async fn run_plain(
     plans: Vec<DrivePlan>,
     elevated: bool,
-    job: Arc<ChildJobObject>,
-) -> Result<FinalReport> {
-    let started_at_wall = Local::now();
-    let started_instant = Instant::now();
-    let drive_count = plans.len();
-
+    job: &Arc<ChildJobObject>,
+) -> FinalReport {
     println!(
         "[{}] Iniciando compactação paralela em {} disco(s) (Admin: {})...",
-        started_at_wall.format("%H:%M:%S"),
-        drive_count,
+        Local::now().format("%H:%M:%S"),
+        plans.len(),
         if elevated { "Sim" } else { "Não" },
     );
 
@@ -308,54 +293,46 @@ async fn run_plain(
         }
     }
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<RunnerEvent>();
-    let cancel = CancellationToken::new();
-    let mut workers = spawn_drive_workers(plans, &tx, &cancel, &job);
-    let mut collected: Vec<Option<DriveReport>> = vec![None; drive_count];
-
+    let mut run = ActiveRun::start(plans, elevated, job);
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
     let mut ctrl_c_armed = true;
 
     loop {
+        if run.is_finished() {
+            while let Some(ev) = run.try_recv_event() {
+                print_plain_event(&ev);
+            }
+            break;
+        }
+
         tokio::select! {
             _ = &mut ctrl_c, if ctrl_c_armed => {
                 ctrl_c_armed = false;
                 println!("[{}] Ctrl+C recebido — cancelando processos compact.exe...", Local::now().format("%H:%M:%S"));
-                cancel.cancel();
+                run.cancel();
             }
 
-            maybe_ev = rx.recv() => {
-                if let Some(ev) = maybe_ev {
-                    print_plain_event(&ev);
-                }
+            _ = wait_console_stop(), if !run.is_cancelled() => {
+                println!("[{}] Sinal de encerramento recebido — cancelando processos compact.exe...", Local::now().format("%H:%M:%S"));
+                run.cancel();
             }
 
-            Some(join_res) = workers.join_next() => {
-                if let Ok((idx, report)) = join_res
-                    && let Some(slot) = collected.get_mut(idx)
-                {
-                    *slot = Some(report);
-                }
-                if workers.is_empty() {
-                    while let Ok(ev) = rx.try_recv() {
-                        print_plain_event(&ev);
+            step = run.next_step() => {
+                match step {
+                    RunStep::Event(ev) => print_plain_event(&ev),
+                    RunStep::AllWorkersDone => {
+                        while let Some(ev) = run.try_recv_event() {
+                            print_plain_event(&ev);
+                        }
+                        break;
                     }
-                    break;
                 }
             }
         }
     }
 
-    let drives: Vec<DriveReport> = collected.into_iter().flatten().collect();
-    Ok(FinalReport {
-        started_at: started_at_wall,
-        finished_at: Local::now(),
-        total_duration_secs: started_instant.elapsed().as_secs_f64(),
-        cancelled: cancel.is_cancelled(),
-        elevated,
-        drives,
-    })
+    run.build_report(false)
 }
 
 fn print_plain_event(ev: &RunnerEvent) {
@@ -409,101 +386,5 @@ fn print_plain_event(ev: &RunnerEvent) {
         RunnerEvent::DriveStarted { .. }
         | RunnerEvent::FolderDirCount { .. }
         | RunnerEvent::FolderProgress { .. } => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::Path;
-
-    use clap::{CommandFactory, Parser};
-
-    use super::*;
-    use crate::config::Algorithm;
-    use crate::discovery::CompactMode;
-
-    fn args(list: &[&str]) -> CliArgs {
-        CliArgs::try_parse_from(std::iter::once("compact-runner").chain(list.iter().copied()))
-            .unwrap()
-    }
-
-    /// Config com um único disco que não existe nesta máquina (nenhum teste varre disco real).
-    fn cfg_only(letter: char) -> AppConfig {
-        toml::from_str(&format!(
-            "[[drives]]\nletter = \"{letter}\"\nalgorithm = \"LZX\"\nexcludes = [\"Windows\"]\n"
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn cli_definition_is_consistent_and_parses_lists_and_aliases() {
-        CliArgs::command().debug_assert();
-        let a = args(&["--drives", "c,D:", "--algorithm", "lzx", "-n", "--force"]);
-        assert_eq!(
-            a.drives.as_deref(),
-            Some(&["c".to_owned(), "D:".to_owned()][..])
-        );
-        assert_eq!(a.algorithm, Algorithm::Lzx);
-        assert!(a.dry_run && a.force);
-        assert_eq!(args(&[]).algorithm, Algorithm::Xpress4k);
-        assert!(CliArgs::try_parse_from(["compact-runner", "--algorithm", "zip"]).is_err());
-    }
-
-    #[test]
-    fn build_plans_rejects_unknown_or_invalid_drive_filters() {
-        let cfg = cfg_only('Y');
-        let err = build_plans(&args(&["--drives", "Z"]), &cfg).unwrap_err();
-        assert!(err.to_string().contains("Z:"), "{err}");
-        assert!(build_plans(&args(&["--drives", "12"]), &cfg).is_err());
-        // Descompactar com filtro sem disco correspondente só resulta em plano vazio.
-        let plans = build_plans(&args(&["--uncompact-excluded", "--drives", "Z"]), &cfg).unwrap();
-        assert!(plans.is_empty());
-    }
-
-    #[test]
-    fn build_plans_marks_missing_drive_unavailable() {
-        if Path::new(r"Y:\").exists() {
-            return;
-        }
-        let plans = build_plans(&args(&["--drives", "y"]), &cfg_only('Y')).unwrap();
-        assert_eq!(plans.len(), 1);
-        assert_eq!(plans[0].label, "Y:");
-        assert!(!plans[0].available);
-        assert!(plans[0].tasks.is_empty());
-    }
-
-    #[test]
-    fn build_plans_target_dir_uses_cli_algorithm_and_force() {
-        let cfg = cfg_only('Y');
-        let missing = std::env::temp_dir().join("compact_target_missing_dir_xyz");
-        let missing_arg = missing.to_string_lossy().into_owned();
-        assert!(build_plans(&args(&["--target-dir", &missing_arg]), &cfg).is_err());
-
-        let base = std::env::temp_dir().join(format!("compact_target_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("b")).unwrap();
-        fs::create_dir_all(base.join("a")).unwrap();
-        let base_arg = base.to_string_lossy().into_owned();
-        let plans = build_plans(
-            &args(&[
-                "--target-dir",
-                &base_arg,
-                "--algorithm",
-                "XPRESS16K",
-                "--force",
-            ]),
-            &cfg,
-        )
-        .unwrap();
-        let _ = fs::remove_dir_all(&base);
-
-        assert_eq!(plans.len(), 1);
-        let names: Vec<&str> = plans[0].tasks.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, vec!["a", "b"]);
-        for task in &plans[0].tasks {
-            assert_eq!(task.mode, CompactMode::StandardExe(Algorithm::Xpress16k));
-            assert!(task.force && task.recursive);
-        }
     }
 }

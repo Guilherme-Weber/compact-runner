@@ -4,6 +4,41 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [0.1.3] - 2026-12-03
+
+### Adicionado
+
+- Ampliação da suíte de testes unitários (de 71 para 86 testes), cobrindo matriz de lançamento
+  da CLI, `CompactOs`, reparse points, pastas inacessíveis, configurações apenas com
+  `[[folders]]`, `--uncompact-excluded`, motor de streams do `runner` (cancelamento, `/I`,
+  loteamento e stderr), redirecionamento/cabeçalhos e troca atômica/rollback no auto-updater.
+
+### Alterado
+
+- Sessão única de terminal (`TerminalSession`) com tema passado explicitamente às telas,
+  evitando flicker entre o menu inicial e a execução.
+- Menu inicial reorganizado em `tui/menu/{mod,state,render}.rs` com estado encapsulado
+  (`PathInput` com cache de existência) e renderização 100% pura (sem `is_dir()` por frame).
+- Planejador unificado em `discovery::plan_run` com *seam* interno de leitura (`FsView`/`MemFs`)
+  compartilhado por testes unitários e pelo alvo de fuzz `path_rules`.
+- Coordenador `ActiveRun` compartilhado entre modo TUI e `--no-tui`, e motor de streams separado
+  do spawn de `compact.exe` no `runner`.
+- Adaptadores Win32 consolidados em `platform.rs` (substituindo `elevation.rs` e `disk_info.rs`),
+  `printable` movido para `report.rs`, parsing/resolução de modos concentrados em `cli.rs` e
+  validador único de `update_repo`.
+
+### Corrigido
+
+- Tema escolhido com `t` no menu inicial agora é preservado ao iniciar a compactação na TUI.
+- Configurações apenas com `[[folders]]` (ou com regras `[[folders]]` em unidades fora de
+  `[[drives]]`) agora montam planos corretamente em vez de falhar com plano vazio.
+- `--uncompact-excluded` passa a usar a mesma normalização de `excludes` do planejador,
+  ignorando caminhos de outras unidades.
+- Modo `--no-tui` agora responde a `CTRL_BREAK_EVENT` e `CTRL_CLOSE_EVENT` cancelando os
+  processos `compact.exe` filhos.
+- Execuções canceladas passam a reportar os diretórios já visitados (`live_dirs_visited`) em
+  vez de `0`.
+
 ## [0.1.2] - 2026-11-28
 
 ### Adicionado

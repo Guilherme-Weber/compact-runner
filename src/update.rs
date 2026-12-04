@@ -16,6 +16,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
+use crate::config::validate_update_repo;
+
 #[cfg(windows)]
 use windows::{
     Win32::Networking::WinHttp::{
@@ -116,6 +118,10 @@ pub fn remove_stale_old() {
     let Some(dir) = exe.parent() else {
         return;
     };
+    remove_stale_old_in(dir);
+}
+
+fn remove_stale_old_in(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -162,14 +168,23 @@ pub fn spawn_apply(release: ReleaseInfo) -> oneshot::Receiver<Result<PendingRest
 // Os passos internos devolvem a mensagem em `String`; cada um pertence a uma única etapa, então
 // a categoria do `UpdateError` é dada aqui, na fronteira.
 fn check_latest(repo: &str, current: &str) -> Result<Option<ReleaseInfo>, UpdateError> {
-    let repo = repo.trim().trim_matches('/');
-    if repo.is_empty() || !repo.contains('/') {
-        return Err(UpdateError::Release(
-            "repositório de atualização não configurado".to_owned(),
-        ));
-    }
+    check_latest_with(repo, current, http_get)
+}
+
+fn check_latest_with<F>(
+    repo: &str,
+    current: &str,
+    mut fetch: F,
+) -> Result<Option<ReleaseInfo>, UpdateError>
+where
+    F: FnMut(&str, usize, Duration, bool) -> Result<Vec<u8>, String>,
+{
+    let repo = repo.trim();
+    validate_update_repo(repo).map_err(|_| {
+        UpdateError::Release("repositório de atualização não configurado".to_owned())
+    })?;
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let body = http_get(&url, MAX_API_JSON, CHECK_TIMEOUT, true).map_err(UpdateError::Network)?;
+    let body = fetch(&url, MAX_API_JSON, CHECK_TIMEOUT, true).map_err(UpdateError::Network)?;
     let json = std::str::from_utf8(&body)
         .map_err(|_| UpdateError::Release("resposta inválida do GitHub (UTF-8)".to_owned()))?;
     parse_release_json(json, current).map_err(UpdateError::Release)
@@ -182,13 +197,27 @@ fn apply_update(release: &ReleaseInfo) -> Result<PendingRestart, UpdateError> {
         .parent()
         .ok_or_else(|| UpdateError::Install("diretório do .exe desconhecido".to_owned()))?;
 
-    let zip_bytes = http_get(&release.zip_url, MAX_ZIP_BYTES, DOWNLOAD_TIMEOUT, false)
+    apply_update_with(release, dir, &exe, http_get)
+}
+
+fn apply_update_with<F>(
+    release: &ReleaseInfo,
+    dir: &Path,
+    target_exe: &Path,
+    mut fetch: F,
+) -> Result<PendingRestart, UpdateError>
+where
+    F: FnMut(&str, usize, Duration, bool) -> Result<Vec<u8>, String>,
+{
+    let zip_bytes = fetch(&release.zip_url, MAX_ZIP_BYTES, DOWNLOAD_TIMEOUT, false)
         .map_err(UpdateError::Network)?;
     verify_sha256(&zip_bytes, release).map_err(UpdateError::Integrity)?;
     let new_exe_bytes = extract_exe_from_zip(&zip_bytes).map_err(UpdateError::Integrity)?;
-    swap_executable(dir, &exe, &new_exe_bytes).map_err(UpdateError::Install)?;
+    swap_executable(dir, target_exe, &new_exe_bytes).map_err(UpdateError::Install)?;
 
-    Ok(PendingRestart { exe })
+    Ok(PendingRestart {
+        exe: target_exe.to_path_buf(),
+    })
 }
 
 pub(crate) fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
@@ -368,11 +397,36 @@ impl Drop for WinHttpHandle {
     }
 }
 
-#[cfg(windows)]
 struct HttpResponse {
     status: u32,
     location: Option<String>,
     body: Vec<u8>,
+}
+
+fn follow_redirects<F>(
+    url: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    github_api_headers: bool,
+    mut fetch_once: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnMut(&str, usize, Duration, bool) -> Result<HttpResponse, String>,
+{
+    let mut current = url.to_owned();
+    for hop in 0..=5 {
+        let resp = fetch_once(&current, max_bytes, timeout, github_api_headers && hop == 0)?;
+        match resp.status {
+            200 => return Ok(resp.body),
+            300..=399 => {
+                current = resp
+                    .location
+                    .ok_or_else(|| "redirecionamento sem cabeçalho Location".to_owned())?;
+            }
+            code => return Err(format!("HTTP {code}")),
+        }
+    }
+    Err("muitos redirecionamentos HTTP".to_owned())
 }
 
 #[cfg(windows)]
@@ -554,20 +608,7 @@ fn http_get(
     timeout: Duration,
     github_api_headers: bool,
 ) -> Result<Vec<u8>, String> {
-    let mut current = url.to_owned();
-    for hop in 0..=5 {
-        let resp = http_get_once(&current, max_bytes, timeout, github_api_headers && hop == 0)?;
-        match resp.status {
-            200 => return Ok(resp.body),
-            300..=399 => {
-                current = resp
-                    .location
-                    .ok_or_else(|| "redirecionamento sem cabeçalho Location".to_owned())?;
-            }
-            code => return Err(format!("HTTP {code}")),
-        }
-    }
-    Err("muitos redirecionamentos HTTP".to_owned())
+    follow_redirects(url, max_bytes, timeout, github_api_headers, http_get_once)
 }
 
 #[cfg(not(windows))]
@@ -669,5 +710,221 @@ mod tests {
         verify_sha256(&zip_buf, &rel).unwrap();
         let exe = extract_exe_from_zip(&zip_buf).unwrap();
         assert_eq!(exe, b"MZfake-pe-binary");
+    }
+
+    fn make_zip_and_release(exe_bytes: &[u8]) -> (Vec<u8>, ReleaseInfo) {
+        use std::io::Write as _;
+
+        let mut zip_buf = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("compact-runner.exe", opts).unwrap();
+            writer.write_all(exe_bytes).unwrap();
+            writer.finish().unwrap();
+        }
+        let digest = Sha256::digest(&zip_buf);
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        let rel = ReleaseInfo {
+            version: "0.9.0".to_owned(),
+            html_url: String::new(),
+            zip_url: "https://example.com/compact-runner-0.9.0-win64.zip".to_owned(),
+            zip_size: zip_buf.len() as u64,
+            sha256: hex,
+        };
+        (zip_buf, rel)
+    }
+
+    #[test]
+    fn follow_redirects_strips_github_headers_on_hop_1_and_guards_errors() {
+        let mut seen = Vec::new();
+        let body = follow_redirects(
+            "https://api.github.com/repos/a/b/releases/latest",
+            1024,
+            CHECK_TIMEOUT,
+            true,
+            |url, _, _, gh_headers| {
+                seen.push((url.to_owned(), gh_headers));
+                if seen.len() == 1 {
+                    Ok(HttpResponse {
+                        status: 302,
+                        location: Some("https://objects.githubusercontent.com/pkg.zip".to_owned()),
+                        body: Vec::new(),
+                    })
+                } else {
+                    Ok(HttpResponse {
+                        status: 200,
+                        location: None,
+                        body: b"ok".to_vec(),
+                    })
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(body, b"ok");
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "https://api.github.com/repos/a/b/releases/latest".to_owned(),
+                    true
+                ),
+                (
+                    "https://objects.githubusercontent.com/pkg.zip".to_owned(),
+                    false
+                ),
+            ]
+        );
+
+        let missing_loc =
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
+                Ok(HttpResponse {
+                    status: 301,
+                    location: None,
+                    body: Vec::new(),
+                })
+            })
+            .unwrap_err();
+        assert!(missing_loc.contains("Location"));
+
+        let too_many = follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
+            Ok(HttpResponse {
+                status: 302,
+                location: Some("https://a/next".to_owned()),
+                body: Vec::new(),
+            })
+        })
+        .unwrap_err();
+        assert!(too_many.contains("redirecionamentos"));
+
+        let http_err = follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
+            Ok(HttpResponse {
+                status: 404,
+                location: None,
+                body: Vec::new(),
+            })
+        })
+        .unwrap_err();
+        assert_eq!(http_err, "HTTP 404");
+    }
+
+    #[test]
+    fn check_latest_with_classifies_repo_network_utf8_and_newer_release() {
+        assert!(matches!(
+            check_latest_with("invalido", "0.1.0", |_, _, _, _| unreachable!()),
+            Err(UpdateError::Release(_))
+        ));
+        assert!(matches!(
+            check_latest_with("a/b", "0.1.0", |_, _, _, _| Err("timeout".to_owned())),
+            Err(UpdateError::Network(_))
+        ));
+        assert!(matches!(
+            check_latest_with("a/b", "0.1.0", |_, _, _, _| Ok(vec![0xFF, 0xFE])),
+            Err(UpdateError::Release(_))
+        ));
+
+        let json = br#"{
+            "tag_name": "v0.9.0",
+            "assets": [{
+                "name": "compact-runner-0.9.0-win64.zip",
+                "size": 10,
+                "browser_download_url": "https://example.com/a.zip",
+                "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }]
+        }"#;
+        let rel = check_latest_with("a/b", "0.1.0", |url, _, _, gh| {
+            assert!(url.contains("/repos/a/b/releases/latest"));
+            assert!(gh);
+            Ok(json.to_vec())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(rel.version, "0.9.0");
+    }
+
+    #[test]
+    fn apply_update_with_swaps_exe_preserves_toml_and_rejects_bad_packages() {
+        let dir = std::env::temp_dir().join(format!("compact_update_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let exe_path = dir.join("compact-runner.exe");
+        let cfg_path = dir.join("compact-runner.toml");
+        std::fs::write(&exe_path, b"MZold-exe").unwrap();
+        std::fs::write(&cfg_path, "auto_update = true\n").unwrap();
+
+        let (zip_buf, rel) = make_zip_and_release(b"MZnew-exe");
+
+        // Network failure leaves existing exe intact
+        let err_net =
+            apply_update_with(
+                &rel,
+                &dir,
+                &exe_path,
+                |_, _, _, _| Err("offline".to_owned()),
+            )
+            .unwrap_err();
+        assert!(matches!(err_net, UpdateError::Network(_)));
+        assert_eq!(std::fs::read(&exe_path).unwrap(), b"MZold-exe");
+
+        // Integrity failure (SHA mismatch or non-MZ) leaves existing exe intact
+        let mut bad_rel = rel.clone();
+        bad_rel.sha256 = "0".repeat(64);
+        let err_sha =
+            apply_update_with(&bad_rel, &dir, &exe_path, |_, _, _, _| Ok(zip_buf.clone()))
+                .unwrap_err();
+        assert!(matches!(err_sha, UpdateError::Integrity(_)));
+        assert_eq!(std::fs::read(&exe_path).unwrap(), b"MZold-exe");
+
+        let (bad_mz_zip, bad_mz_rel) = make_zip_and_release(b"NOT_MZ");
+        let err_mz = apply_update_with(&bad_mz_rel, &dir, &exe_path, |_, _, _, _| {
+            Ok(bad_mz_zip.clone())
+        })
+        .unwrap_err();
+        assert!(matches!(err_mz, UpdateError::Integrity(_)));
+        assert_eq!(std::fs::read(&exe_path).unwrap(), b"MZold-exe");
+
+        // Happy path replaces exe, removes .old, and preserves compact-runner.toml
+        let pending =
+            apply_update_with(&rel, &dir, &exe_path, |_, _, _, _| Ok(zip_buf.clone())).unwrap();
+        assert_eq!(pending.exe, exe_path);
+        assert_eq!(std::fs::read(&exe_path).unwrap(), b"MZnew-exe");
+        assert_eq!(
+            std::fs::read_to_string(&cfg_path).unwrap(),
+            "auto_update = true\n"
+        );
+        assert!(!dir.join(format!("compact-runner.exe{OLD_SUFFIX}")).exists());
+        assert!(!dir.join("compact-runner.exe.new").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_executable_cleans_staged_on_missing_target_and_remove_stale_old_keeps_live_files() {
+        let dir = std::env::temp_dir().join(format!("compact_stale_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing_exe = dir.join("missing.exe");
+        assert!(swap_executable(&dir, &missing_exe, b"MZnew").is_err());
+        assert!(!dir.join("missing.exe.new").exists());
+
+        let live_exe = dir.join("compact-runner.exe");
+        let cfg = dir.join("compact-runner.toml");
+        let stale = dir.join(format!("compact-runner.exe{OLD_SUFFIX}"));
+        std::fs::write(&live_exe, b"MZ").unwrap();
+        std::fs::write(&cfg, "auto_update = true\n").unwrap();
+        std::fs::write(&stale, b"old").unwrap();
+
+        remove_stale_old_in(&dir);
+        assert!(!stale.exists());
+        assert!(live_exe.exists());
+        assert!(cfg.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

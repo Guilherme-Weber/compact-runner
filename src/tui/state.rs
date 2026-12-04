@@ -4,9 +4,12 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 
 use crate::discovery::DrivePlan;
-use crate::elevation::printable;
-use crate::report::{DriveReport, FinalReport, FolderStatus, format_bytes, format_duration};
+use crate::report::{
+    DriveReport, FinalReport, FolderStatus, format_bytes, format_duration, printable,
+};
 use crate::runner::{CompactLogKind, CompactLogLine, RunnerEvent};
+
+use super::session::{hit_test, spinner_char};
 
 /// Bounded per-drive log buffer so long runs on Windows/Games never exhaust memory.
 pub const MAX_LOGS_PER_DRIVE: usize = 1_000;
@@ -237,7 +240,6 @@ pub struct AppState {
     pub show_help: bool,
     pub report_scroll: usize,
     pub active_view: ActiveView,
-    pub theme_name: &'static str,
     pub mouse_enabled: bool,
     pub started_at: Instant,
     pub finished_elapsed_secs: Option<f64>,
@@ -250,7 +252,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(plans: &[DrivePlan], elevated: bool, theme_name: &'static str) -> Self {
+    pub fn new(plans: &[DrivePlan], elevated: bool) -> Self {
         let drives: Vec<DriveUiState> = plans.iter().map(DriveUiState::from_plan).collect();
         let focused_drive = drives
             .iter()
@@ -265,7 +267,6 @@ impl AppState {
             show_help: false,
             report_scroll: 0,
             active_view: ActiveView::LiveBoxes,
-            theme_name,
             mouse_enabled: true,
             started_at: Instant::now(),
             finished_elapsed_secs: None,
@@ -438,10 +439,7 @@ impl AppState {
     }
 
     pub fn drive_at(&self, col: u16, row: u16) -> Option<usize> {
-        self.drive_rects
-            .iter()
-            .find(|(_, r)| col >= r.x && col < r.right() && row >= r.y && row < r.bottom())
-            .map(|(idx, _)| *idx)
+        hit_test(&self.drive_rects, col, row)
     }
 
     pub fn apply_event(&mut self, event: RunnerEvent) {
@@ -607,9 +605,8 @@ impl AppState {
         self.zoomed = false;
     }
 
-    pub fn spinner_char(&self) -> &'static str {
-        const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        FRAMES[self.spinner_tick % FRAMES.len()]
+    pub const fn spinner_char(&self) -> &'static str {
+        spinner_char(self.spinner_tick)
     }
 }
 
@@ -660,7 +657,7 @@ mod tests {
 
     #[test]
     fn focus_cycles_and_direct_jump_works() {
-        let mut app = AppState::new(&sample_plans(), true, "default");
+        let mut app = AppState::new(&sample_plans(), true);
         assert_eq!(app.focused_drive, 0);
         app.focus_next();
         assert_eq!(app.focused_drive, 1);
@@ -676,7 +673,7 @@ mod tests {
 
     #[test]
     fn drive_log_follow_pauses_on_scroll_up_and_tracks_unseen() {
-        let mut app = AppState::new(&sample_plans(), true, "default");
+        let mut app = AppState::new(&sample_plans(), true);
         for i in 0..5 {
             app.drives[0].push_log(CompactLogLine {
                 text: format!("file_{i}.dll [OK]"),
@@ -705,7 +702,7 @@ mod tests {
 
     #[test]
     fn subdir_counter_drives_smooth_progress_and_remaining_label() {
-        let mut app = AppState::new(&sample_plans(), true, "default");
+        let mut app = AppState::new(&sample_plans(), true);
         app.apply_event(RunnerEvent::DriveStarted { drive_idx: 0 });
         app.apply_event(RunnerEvent::FolderStarted {
             drive_idx: 0,
@@ -781,7 +778,7 @@ mod tests {
 
     #[test]
     fn finished_drive_box_is_removed_and_focus_moves_to_running_drive() {
-        let mut app = AppState::new(&sample_plans(), true, "default");
+        let mut app = AppState::new(&sample_plans(), true);
         app.apply_event(RunnerEvent::DriveStarted { drive_idx: 0 });
         app.apply_event(RunnerEvent::DriveStarted { drive_idx: 1 });
         assert_eq!(app.visible_drive_indices(), vec![0, 1]);
@@ -801,7 +798,7 @@ mod tests {
 
     #[test]
     fn all_boxes_return_after_run_finishes() {
-        let mut app = AppState::new(&sample_plans(), true, "default");
+        let mut app = AppState::new(&sample_plans(), true);
         finish_drive(&mut app, 0);
         finish_drive(&mut app, 1);
         // Nenhum disco rodando: mostra todas em vez de deixar a área vazia.
@@ -815,7 +812,7 @@ mod tests {
 
     #[test]
     fn ring_buffer_caps_memory_at_max_logs_per_drive() {
-        let mut app = AppState::new(&sample_plans(), true, "default");
+        let mut app = AppState::new(&sample_plans(), true);
         for i in 0..(MAX_LOGS_PER_DRIVE + 150) {
             app.drives[0].push_log(CompactLogLine {
                 text: format!("line {i}"),

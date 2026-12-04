@@ -1,8 +1,6 @@
 //! Paletas de cor (bordas neutras estilo btop, troca com tecla `t`
 //! e respeito automático a `NO_COLOR`).
 
-use std::cell::Cell;
-
 use ratatui::style::Color;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,30 +100,16 @@ pub const MONO: Theme = Theme {
 
 const ALL: &[Theme] = &[DEFAULT, NORD, GRUVBOX, DRACULA, MONO];
 
-thread_local! {
-    static CURRENT: Cell<Theme> = const { Cell::new(DEFAULT) };
-}
-
-pub fn th() -> Theme {
-    CURRENT.with(Cell::get)
-}
-
-pub fn set(theme: Theme) {
-    CURRENT.with(|c| c.set(theme));
-}
-
 pub fn no_color_env() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
 }
 
-pub fn init_from_env() -> &'static str {
-    let chosen = if no_color_env() { MONO } else { DEFAULT };
-    set(chosen);
-    chosen.name
+pub fn init_from_env() -> Theme {
+    if no_color_env() { MONO } else { DEFAULT }
 }
 
-pub fn next_theme(current: &str) -> Theme {
-    let idx = ALL.iter().position(|t| t.name == current).unwrap_or(0);
+pub fn next_theme(current: Theme) -> Theme {
+    let idx = ALL.iter().position(|t| t.name == current.name).unwrap_or(0);
     ALL[(idx + 1) % ALL.len()]
 }
 
@@ -135,12 +119,11 @@ mod tests {
 
     #[test]
     fn theme_cycles_through_all_palettes_and_wraps() {
-        let mut name = DEFAULT.name;
-        let mut seen = vec![name];
+        let mut cur = DEFAULT;
+        let mut seen = vec![cur.name];
         for _ in 0..ALL.len() {
-            let next = next_theme(name);
-            name = next.name;
-            seen.push(name);
+            cur = next_theme(cur);
+            seen.push(cur.name);
         }
         assert_eq!(seen.first(), seen.last());
         assert!(seen.contains(&"nord"));

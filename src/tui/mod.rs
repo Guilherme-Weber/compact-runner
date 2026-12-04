@@ -1,58 +1,28 @@
 pub mod menu;
+mod session;
 pub mod state;
 pub mod theme;
 pub mod ui;
 
-use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use chrono::Local;
-use futures::StreamExt;
-use ratatui::crossterm::{
-    event::{
-        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent,
-        KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-    },
-    execute,
-    terminal::SetTitle,
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tokio::time;
-use tokio_util::sync::CancellationToken;
 
 use crate::discovery::DrivePlan;
-use crate::elevation::{ChildJobObject, console_stop_requested};
-use crate::report::{DriveReport, FinalReport};
-use crate::runner::{RunnerEvent, spawn_drive_workers};
+use crate::platform::{ChildJobObject, wait_console_stop};
+use crate::report::FinalReport;
+use crate::runner::{ActiveRun, RunStep};
 
+pub use self::session::TerminalSession;
+use self::session::lower_code;
 use self::state::{ActiveView, AppState};
-
-pub(super) type PanicHook = Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
-
-/// Restaura o panic hook original ao sair da TUI (sem empilhar wrappers).
-pub(super) struct PanicHookGuard(pub(super) Option<PanicHook>);
-
-impl Drop for PanicHookGuard {
-    fn drop(&mut self) {
-        if let Some(orig) = self.0.take() {
-            std::panic::set_hook(Box::new(move |info| orig(info)));
-        }
-    }
-}
-
-/// Liga ou desliga a captura do mouse no terminal (sempre desativada ao sair ou em pânico).
-fn set_mouse(on: bool) {
-    let mut out = std::io::stdout();
-    let _ = if on {
-        execute!(out, EnableMouseCapture)
-    } else {
-        execute!(out, DisableMouseCapture)
-    };
-}
 
 /// Efeitos externos solicitados pelo controlador puro de teclado (testável sem terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,13 +32,6 @@ enum UiEffect {
     CycleTheme,
     SetMouse(bool),
     SaveReport,
-}
-
-fn lower_code(code: KeyCode) -> KeyCode {
-    match code {
-        KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
-        other => other,
-    }
 }
 
 /// Controlador puro de teclado: trata Caps Lock, escada do Esc e atalhos.
@@ -198,77 +161,27 @@ fn handle_mouse(app: &mut AppState, m: MouseEvent) -> bool {
     }
 }
 
-/// Dedicated cancellable input reader so it always stops before `ratatui::restore()`.
-fn spawn_input_reader(tx: mpsc::UnboundedSender<Event>, stop: CancellationToken) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut events = EventStream::new();
-        loop {
-            tokio::select! {
-                _ = stop.cancelled() => break,
-                next = events.next() => match next {
-                    Some(Ok(ev)) => {
-                        if tx.send(ev).is_err() {
-                            break;
-                        }
-                    }
-                    _ => break,
-                },
-            }
-        }
-    })
-}
-
 /// Runs the full interactive Ratatui interface until completion and user exit.
 pub async fn run_tui(
+    session: &mut TerminalSession,
     plans: Vec<DrivePlan>,
     elevated: bool,
     job: Arc<ChildJobObject>,
 ) -> Result<FinalReport> {
-    let started_at_wall = Local::now();
-    let initial_theme = theme::init_from_env();
-    let mut app = AppState::new(&plans, elevated, initial_theme);
-    let drive_count = plans.len();
+    let mut app = AppState::new(&plans, elevated);
+    session.set_mouse(app.mouse_enabled);
 
-    if std::io::stdout().is_terminal() {
-        let _ = execute!(std::io::stdout(), SetTitle("compact-runner"));
-    }
-
-    // Guarda o hook original e isola o hook do ratatui para a thread da UI.
-    let orig_hook: PanicHook = Arc::from(std::panic::take_hook());
-    let orig_for_ratatui = Arc::clone(&orig_hook);
-    std::panic::set_hook(Box::new(move |info| orig_for_ratatui(info)));
-    let _hook_guard = PanicHookGuard(Some(orig_hook));
-
-    let mut terminal = ratatui::try_init()?;
-    let ratatui_hook = std::panic::take_hook();
-    let ui_thread = std::thread::current().id();
-    std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().id() == ui_thread {
-            set_mouse(false);
-            ratatui_hook(info);
-        }
-    }));
-
-    set_mouse(app.mouse_enabled);
-
-    let (tx, mut rx) = mpsc::unbounded_channel::<RunnerEvent>();
-    let cancel = CancellationToken::new();
-    let mut workers = spawn_drive_workers(plans, &tx, &cancel, &job);
-
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Event>();
-    let input_stop = CancellationToken::new();
-    let input_handle = spawn_input_reader(input_tx, input_stop.clone());
+    let mut run = ActiveRun::start(plans, elevated, &job);
 
     let mut tick = time::interval(Duration::from_millis(120));
-    let mut collected_reports: Vec<Option<DriveReport>> = vec![None; drive_count];
-    let mut workers_finished = false;
     let mut dirty = true;
     let mut should_exit = false;
+    let mut exit_when_done = false;
 
     let loop_res: Result<()> = async {
         loop {
             if std::mem::take(&mut dirty) {
-                terminal.draw(|f| ui::render(f, &mut app))?;
+                session.draw(|f, t| ui::render(f, &mut app, t))?;
             }
 
             if should_exit {
@@ -276,60 +189,44 @@ pub async fn run_tui(
             }
 
             tokio::select! {
-                _ = tick.tick() => {
-                    if console_stop_requested() {
-                        if app.all_done || app.cancelling {
-                            should_exit = true;
-                        } else {
-                            app.cancelling = true;
-                            cancel.cancel();
-                        }
-                        dirty = true;
-                    } else if !app.all_done {
-                        app.spinner_tick = app.spinner_tick.wrapping_add(1);
-                        dirty = true;
-                    }
-                }
-
-                maybe_runner_event = rx.recv(), if !workers_finished => {
-                    if let Some(ev) = maybe_runner_event {
-                        app.apply_event(ev);
-                        while let Ok(next_ev) = rx.try_recv() {
-                            app.apply_event(next_ev);
-                        }
-                        dirty = true;
-                    }
-                }
-
-                Some(join_res) = workers.join_next(), if !workers_finished => {
-                    if let Ok((idx, report)) = join_res
-                        && let Some(slot) = collected_reports.get_mut(idx)
-                    {
-                        *slot = Some(report);
-                    }
-                    if workers.is_empty() {
-                        workers_finished = true;
-                        while let Ok(next_ev) = rx.try_recv() {
-                            app.apply_event(next_ev);
-                        }
-                        let final_drives: Vec<DriveReport> = collected_reports
-                            .iter()
-                            .filter_map(Clone::clone)
-                            .collect();
-                        let final_report = FinalReport {
-                            started_at: started_at_wall,
-                            finished_at: Local::now(),
-                            total_duration_secs: app.started_at.elapsed().as_secs_f64(),
-                            cancelled: cancel.is_cancelled(),
-                            elevated,
-                            drives: final_drives,
-                        };
-                        app.set_final_report(final_report);
+                _ = wait_console_stop() => {
+                    if app.all_done || app.cancelling {
+                        should_exit = true;
+                    } else {
+                        app.cancelling = true;
+                        exit_when_done = true;
+                        run.cancel();
                     }
                     dirty = true;
                 }
 
-                maybe_term_event = input_rx.recv() => {
+                _ = tick.tick(), if !app.all_done => {
+                    app.spinner_tick = app.spinner_tick.wrapping_add(1);
+                    dirty = true;
+                }
+
+                step = run.next_step(), if !run.is_finished() => {
+                    match step {
+                        RunStep::Event(ev) => {
+                            app.apply_event(*ev);
+                            while let Some(next_ev) = run.try_recv_event() {
+                                app.apply_event(next_ev);
+                            }
+                        }
+                        RunStep::AllWorkersDone => {
+                            while let Some(next_ev) = run.try_recv_event() {
+                                app.apply_event(next_ev);
+                            }
+                            app.set_final_report(run.build_report(false));
+                            if exit_when_done {
+                                should_exit = true;
+                            }
+                        }
+                    }
+                    dirty = true;
+                }
+
+                maybe_term_event = session.next_event() => {
                     match maybe_term_event {
                         None => break,
                         Some(Event::Resize(_, _)) => {
@@ -345,15 +242,13 @@ pub async fn run_tui(
                             dirty |= changed;
                             for eff in effects {
                                 match eff {
-                                    UiEffect::CancelRun => cancel.cancel(),
+                                    UiEffect::CancelRun => run.cancel(),
                                     UiEffect::Exit => should_exit = true,
                                     UiEffect::CycleTheme => {
-                                        let next = theme::next_theme(app.theme_name);
-                                        theme::set(next);
-                                        app.theme_name = next.name;
+                                        session.cycle_theme();
                                         dirty = true;
                                     }
-                                    UiEffect::SetMouse(on) => set_mouse(on),
+                                    UiEffect::SetMouse(on) => session.set_mouse(on),
                                     UiEffect::SaveReport => {
                                         if let Some(ref rep) = app.final_report {
                                             let filename = format!(
@@ -380,30 +275,16 @@ pub async fn run_tui(
     }
     .await;
 
-    // Encerra leitura de entrada e cancela workers antes de restaurar terminal e mouse.
-    input_stop.cancel();
-    let _ = input_handle.await;
-    if !workers_finished {
-        cancel.cancel();
-        workers.abort_all();
+    if !run.is_finished() {
+        run.abort_remaining();
     }
-    set_mouse(false);
-    ratatui::restore();
     loop_res?;
 
     if let Some(report) = app.final_report {
         return Ok(report);
     }
 
-    let drives: Vec<DriveReport> = collected_reports.into_iter().flatten().collect();
-    Ok(FinalReport {
-        started_at: started_at_wall,
-        finished_at: Local::now(),
-        total_duration_secs: app.started_at.elapsed().as_secs_f64(),
-        cancelled: true,
-        elevated,
-        drives,
-    })
+    Ok(run.build_report(true))
 }
 
 #[cfg(test)]
@@ -437,7 +318,7 @@ mod tests {
                 warnings: vec![],
             })
             .collect::<Vec<_>>();
-        AppState::new(&plans, true, "default")
+        AppState::new(&plans, true)
     }
 
     #[test]

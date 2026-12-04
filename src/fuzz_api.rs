@@ -14,11 +14,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    Algorithm, AppConfig, FolderRule, normalize_drive_letter, normalize_path_key, path_is_within,
+    Algorithm, AppConfig, DriveConfig, FolderRule, normalize_drive_letter, normalize_path_key,
+    path_is_within,
 };
-use crate::discovery::{ExcludeMatcher, normalize_exclude_entry};
-use crate::elevation::printable;
+use crate::discovery::{CompactMode, MemFs, PlanRequest, plan_run_with_fs};
 use crate::parser::{FolderParseAccumulator, ParsedLine, parse_localized_u64};
+use crate::report::printable;
 use crate::update::{extract_exe_from_zip, parse_release_json, parse_version};
 
 /// Hook de panic dos alvos (`fuzz_target!(init: ...)`): no Windows o `std::process::abort` do
@@ -178,26 +179,71 @@ pub fn path_rules(data: &[u8]) {
         }
     }
 
-    // Cada exclusão casa com ela mesma, e cada pasta-pai dela é expandida em volta.
-    let excludes: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
-    let matcher = ExcludeMatcher::new(&[], &excludes, Path::new(r"C:\"));
-    for entry in &excludes {
-        let rel = normalize_exclude_entry(entry, "c:");
-        if rel.is_empty() {
+    // Testa o planejador real em memória (All + UncompactExcluded) sobre as pastas e exclusões.
+    let mut mem = MemFs::default();
+    let root = Path::new(r"C:\");
+    mem.add_dir(root);
+    for line in &lines {
+        let key = normalize_path_key(line);
+        let rel = key
+            .strip_prefix(r"c:\")
+            .unwrap_or(&key)
+            .trim_start_matches('\\');
+        if rel.is_empty() || rel.contains(':') {
             continue;
         }
-        let name = rel.rsplit('\\').next().unwrap_or(&rel);
-        assert!(matcher.is_excluded(&rel, name), "{rel:?}");
-        let mut current = rel.as_str();
-        while let Some((parent, _)) = current.rsplit_once('\\') {
-            if parent.is_empty() {
-                break;
-            }
+        let dir = root.join(rel);
+        mem.add_dir(&dir);
+        mem.add_dir(&dir.join("child"));
+    }
+
+    let excludes: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+    let drive_cfg = AppConfig {
+        global_excludes: Vec::new(),
+        drives: vec![DriveConfig {
+            letter: "C".to_owned(),
+            algorithm: Algorithm::Xpress4k,
+            excludes,
+        }],
+        folders: cfg.folders,
+        ..AppConfig::default()
+    };
+
+    if let Ok(plans) = plan_run_with_fs(
+        PlanRequest::All {
+            filter_drives: None,
+            force: false,
+        },
+        &drive_cfg,
+        &mem,
+    ) && let Some(plan) = plans.first()
+    {
+        for task in &plan.tasks {
+            assert!(!task.name.is_empty());
+            assert!(matches!(task.mode, CompactMode::StandardExe(_)));
+        }
+        for pair in plan.tasks.windows(2) {
             assert!(
-                matcher.has_excluded_descendant(parent),
-                "{parent:?} de {rel:?}"
+                pair[0].name.to_ascii_lowercase() <= pair[1].name.to_ascii_lowercase(),
+                "tasks fora de ordem: {:?} > {:?}",
+                pair[0].name,
+                pair[1].name
             );
-            current = parent;
+        }
+    }
+
+    if let Ok(plans) = plan_run_with_fs(
+        PlanRequest::UncompactExcluded {
+            filter_drives: None,
+        },
+        &drive_cfg,
+        &mem,
+    ) {
+        for plan in &plans {
+            for task in &plan.tasks {
+                let key = normalize_path_key(&task.path.to_string_lossy());
+                assert!(key.starts_with(r"c:\"), "caminho escapou da raiz: {key:?}");
+            }
         }
     }
 }

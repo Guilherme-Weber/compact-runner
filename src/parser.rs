@@ -266,12 +266,16 @@ impl FolderParseAccumulator {
         parsed
     }
 
+    pub fn add_external_errors(&mut self, count: u64) {
+        self.error_count = self.error_count.saturating_add(count);
+    }
+
     pub fn effective_files(&self) -> u64 {
         self.summary_files.unwrap_or(self.live_files_compressed)
     }
 
     pub fn effective_directories(&self) -> u64 {
-        self.summary_directories.unwrap_or(0)
+        self.summary_directories.unwrap_or(self.live_dirs_visited)
     }
 
     pub fn effective_original_bytes(&self) -> u64 {
@@ -392,5 +396,17 @@ b.txt [OK]
         assert_eq!(acc.effective_files(), 2);
         assert_eq!(acc.effective_directories(), 2);
         assert_eq!(acc.last_file, "b.txt");
+    }
+
+    #[test]
+    fn effective_directories_falls_back_to_live_dirs_visited_without_summary() {
+        let mut acc = FolderParseAccumulator::default();
+        acc.ingest(r" Compressing files in C:\A\");
+        acc.ingest(r" Compressing files in C:\A\B\");
+        assert_eq!(acc.summary_directories, None);
+        assert_eq!(acc.effective_directories(), 2);
+
+        acc.add_external_errors(3);
+        assert_eq!(acc.error_count, 3);
     }
 }

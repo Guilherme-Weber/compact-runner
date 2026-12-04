@@ -1,5 +1,5 @@
-//! Desenho do menu inicial: cabeçalho com a config e o estado do auto-updater, opções, campo de
-//! pasta específica e modais de atualização.
+//! Desenho puro do menu inicial (zero I/O de sistema de arquivos): cabeçalho com a config e
+//! o estado do auto-updater, opções, campo de pasta específica e modais de atualização.
 
 use ratatui::{
     Frame,
@@ -9,40 +9,23 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
-use crate::elevation::printable;
+use crate::report::printable;
 use crate::update::{self, ReleaseInfo};
 
-use super::theme::th;
-use super::{MenuMode, MenuState, UpdateBanner};
+use super::super::session::{MIN_HEIGHT, MIN_WIDTH, admin_badge, render_too_small};
+use super::super::theme::Theme;
+use super::state::{MenuMode, MenuState, UpdateBanner};
 
-pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState) {
-    st.option_rects.clear();
+pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState, t: Theme) {
+    st.clear_option_rects();
     let area = frame.area();
-    let t = th();
 
-    if area.width < 50 || area.height < 14 {
-        let msg = vec![
-            Line::from(Span::styled(
-                "terminal muito pequeno",
-                Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-            )),
-            Line::from(Span::styled(
-                format!("mínimo: 50x14  |  atual: {}x{}", area.width, area.height),
-                Style::new().fg(t.label),
-            )),
-        ];
-        let h = (msg.len() as u16).min(area.height);
-        let r = Rect::new(
-            area.x,
-            area.y + area.height.saturating_sub(h) / 2,
-            area.width,
-            h,
-        );
-        frame.render_widget(Paragraph::new(msg).centered(), r);
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        render_too_small(frame, area, t, None);
         return;
     }
 
-    let cfg_box_height = (st.config_summary.len() as u16 + 4).clamp(6, 10);
+    let cfg_box_height = (st.config_summary().len() as u16 + 4).clamp(6, 10);
     let [header_area, body_area, footer_area] = Layout::vertical([
         Constraint::Length(cfg_box_height),
         Constraint::Fill(1),
@@ -50,14 +33,14 @@ pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState) {
     ])
     .areas(area);
 
-    render_config_header(frame, header_area, st);
+    render_config_header(frame, header_area, st, t);
 
-    match st.mode {
-        MenuMode::MainMenu => render_main_menu_box(frame, body_area, st),
-        MenuMode::SingleFolderInput => render_single_folder_box(frame, body_area, st),
+    match st.mode() {
+        MenuMode::MainMenu => render_main_menu_box(frame, body_area, st, t),
+        MenuMode::SingleFolderInput => render_single_folder_box(frame, body_area, st, t),
     }
 
-    let footer_text = match st.mode {
+    let footer_text = match st.mode() {
         MenuMode::MainMenu => {
             " [Enter] Confirmar  [↑/↓ ou 1-4] Escolher  [Ctrl+V] Colar pasta direto  [t] Tema  [q/Esc] Sair "
         }
@@ -70,24 +53,19 @@ pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState) {
         footer_area,
     );
 
-    match &st.update_banner {
-        UpdateBanner::Offer(rel) => render_update_offer_modal(frame, area, rel),
+    match st.update_banner() {
+        UpdateBanner::Offer(rel) => render_update_offer_modal(frame, area, rel, t),
         UpdateBanner::Applying(ver) => {
-            render_update_applying_modal(frame, area, ver, st.spinner_char())
+            render_update_applying_modal(frame, area, ver, st.spinner_char(), t);
         }
         _ => {}
     }
 }
 
-fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState) {
-    let t = th();
-    let admin_span = if st.elevated {
-        Span::styled("ADMIN", Style::new().fg(t.ok).add_modifier(Modifier::BOLD))
-    } else {
-        Span::styled("USER", Style::new().fg(t.warn).add_modifier(Modifier::BOLD))
-    };
+fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t: Theme) {
+    let admin_span = admin_badge(st.elevated(), t);
 
-    let update_span = match &st.update_banner {
+    let update_span = match st.update_banner() {
         UpdateBanner::Disabled => Span::styled(
             format!(" v{} ", update::current_version()),
             Style::new().fg(t.label),
@@ -135,12 +113,12 @@ fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut lines = Vec::with_capacity(st.config_summary.len() + 2);
+    let mut lines = Vec::with_capacity(st.config_summary().len() + 2);
     lines.push(Line::from(vec![
         Span::styled("Config: ", Style::new().fg(t.label)),
-        Span::styled(&st.config_path_display, Style::new().fg(t.accent)),
+        Span::styled(st.config_path_display(), Style::new().fg(t.accent)),
     ]));
-    for item in &st.config_summary {
+    for item in st.config_summary() {
         lines.push(Line::from(vec![
             Span::styled("  • ", Style::new().fg(t.label)),
             Span::styled(item.as_str(), Style::new().fg(t.text)),
@@ -150,8 +128,7 @@ fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState) {
-    let t = th();
+fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t: Theme) {
     let block = Block::bordered()
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(t.border_focus))
@@ -185,9 +162,9 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState) {
             break;
         }
         let opt_rect = Rect::new(inner.x, y, inner.width, 2);
-        st.option_rects.push((idx, opt_rect));
+        st.push_option_rect(idx, opt_rect);
 
-        let selected = idx == st.selected;
+        let selected = idx == st.selected();
         let prefix = if selected { " ▸ " } else { "   " };
         let title_style = if selected {
             Style::new()
@@ -215,8 +192,7 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState) {
     }
 }
 
-fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState) {
-    let t = th();
+fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t: Theme) {
     let block = Block::bordered()
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(t.border_focus))
@@ -255,7 +231,8 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState) {
     let prompt = " ▸ ";
     let prompt_w = Span::raw(prompt).width() as u16;
     let avail_w = input_area.width.saturating_sub(prompt_w).max(1) as usize;
-    let (visible_text, cursor_col) = visible_input_window(&st.input, st.cursor_chars, avail_w);
+    let (visible_text, cursor_col) =
+        visible_input_window(st.input_text(), st.cursor_chars(), avail_w);
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -279,13 +256,13 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState) {
         .min(input_area.right().saturating_sub(1));
     frame.set_cursor_position((cursor_x, input_area.y));
 
-    let status_line = if let Some(err) = &st.input_error {
+    let status_line = if let Some(err) = st.input_error() {
         Line::from(Span::styled(
             format!("! {err}"),
             Style::new().fg(t.fail).add_modifier(Modifier::BOLD),
         ))
     } else if let Some(path) = st.current_input_path() {
-        if path.is_dir() {
+        if st.input_dir_exists() {
             Line::from(Span::styled(
                 format!("✓ Pasta encontrada: {}", path.display()),
                 Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
@@ -307,7 +284,7 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState) {
     let alg_line = Line::from(vec![
         Span::styled("Algoritmo: ", Style::new().fg(t.label)),
         Span::styled(
-            format!(" {} ", st.selected_algorithm),
+            format!(" {} ", st.selected_algorithm()),
             Style::new()
                 .fg(t.accent)
                 .add_modifier(Modifier::BOLD | Modifier::REVERSED),
@@ -354,8 +331,7 @@ fn visible_input_window(input: &str, cursor_chars: usize, max_cells: usize) -> (
     (out, cursor_w as u16)
 }
 
-fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInfo) {
-    let t = th();
+fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInfo, t: Theme) {
     let popup = area.centered(Constraint::Percentage(68), Constraint::Length(9));
     frame.render_widget(Clear, popup);
 
@@ -406,8 +382,13 @@ fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInf
     );
 }
 
-fn render_update_applying_modal(frame: &mut Frame<'_>, area: Rect, version: &str, spinner: &str) {
-    let t = th();
+fn render_update_applying_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    version: &str,
+    spinner: &str,
+    t: Theme,
+) {
     let popup = area.centered(Constraint::Percentage(62), Constraint::Length(5));
     frame.render_widget(Clear, popup);
 
@@ -444,7 +425,8 @@ mod tests {
 
     use super::*;
     use crate::config::AppConfig;
-    use crate::update::UpdateError;
+    use crate::tui::theme::DEFAULT as TEST_THEME;
+    use crate::update::{UpdateCheckOutcome, UpdateError};
 
     #[test]
     fn renders_startup_menu_and_single_folder_prompt_cleanly() {
@@ -453,39 +435,41 @@ mod tests {
             &cfg,
             Some(Path::new(r"C:\app\compact-runner.toml")),
             true,
-            "default",
             true,
         );
         let backend = TestBackend::new(110, 32);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| render_menu(f, &mut st)).unwrap();
-        assert_eq!(st.option_rects.len(), 4);
+        terminal
+            .draw(|f| render_menu(f, &mut st, TEST_THEME))
+            .unwrap();
 
-        st.mode = MenuMode::SingleFolderInput;
-        st.input = r"D:\Games\Demo".to_owned();
-        st.cursor_chars = st.input.chars().count();
-        terminal.draw(|f| render_menu(f, &mut st)).unwrap();
+        st.handle_paste(r"D:\Games\Demo", &cfg);
+        terminal
+            .draw(|f| render_menu(f, &mut st, TEST_THEME))
+            .unwrap();
     }
 
     #[test]
     fn update_banner_shows_rejected_package_instead_of_offline() {
         let cfg = AppConfig::default();
-        let mut st = MenuState::new(&cfg, None, true, "default", false);
+        let mut st = MenuState::new(&cfg, None, true, false);
         let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
         let mut header = |st: &mut MenuState| {
-            terminal.draw(|f| render_menu(f, st)).unwrap();
+            terminal.draw(|f| render_menu(f, st, TEST_THEME)).unwrap();
             let buf = terminal.backend().buffer();
             (0..buf.area.width)
                 .map(|x| buf[(x, 0)].symbol().to_owned())
                 .collect::<String>()
         };
 
-        st.update_banner = UpdateBanner::Failed(UpdateError::Network("timeout".to_owned()));
+        st.apply_update_check(Ok(UpdateCheckOutcome::Unavailable(UpdateError::Network(
+            "timeout".to_owned(),
+        ))));
         assert!(header(&mut st).contains("offline / sem release"));
 
-        st.update_banner = UpdateBanner::Failed(UpdateError::Integrity(
+        st.apply_update_check(Ok(UpdateCheckOutcome::Unavailable(UpdateError::Integrity(
             "checksum SHA-256 do pacote não confere com a release".to_owned(),
-        ));
+        ))));
         let text = header(&mut st);
         assert!(text.contains("pacote rejeitado"), "{text}");
         assert!(!text.contains("offline"));

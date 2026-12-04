@@ -280,7 +280,7 @@ pub fn path_is_within(path_key: &str, ancestor_key: &str) -> bool {
 
 /// `update_repo` must look like `owner/repo` (GitHub's allowed characters): it ends up in the
 /// URL the elevated updater downloads from.
-fn validate_update_repo(repo: &str) -> Result<()> {
+pub fn validate_update_repo(repo: &str) -> Result<()> {
     let valid_part = |part: &str| {
         !part.is_empty()
             && part != "."
@@ -310,6 +310,10 @@ pub fn normalize_drive_letter(raw: &str) -> Result<char> {
         (Some(ch), None) if ch.is_ascii_alphabetic() => Ok(ch.to_ascii_uppercase()),
         _ => bail!("Letra de unidade inválida: '{raw}' (use ex.: C, D, E, F)"),
     }
+}
+
+pub fn drive_root(letter: char) -> PathBuf {
+    PathBuf::from(format!("{letter}:\\"))
 }
 
 #[cfg(test)]

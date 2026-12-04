@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,21 @@ use chrono::{DateTime, Local};
 use humansize::{BINARY, format_size};
 use serde::{Deserialize, Serialize};
 
-use crate::disk_info::DiskSpaceSnapshot;
+use crate::platform::DiskSpaceSnapshot;
+
+/// Replaces control characters from external output (`compact.exe`, file names) with `?`
+/// so rogue escape sequences or carriage returns can never corrupt the TUI screen.
+/// Uses `Cow` to avoid allocating when the input already contains no control characters.
+pub fn printable(s: &str) -> Cow<'_, str> {
+    if !s.chars().any(char::is_control) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(
+        s.chars()
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect(),
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FolderStatus {
@@ -429,5 +444,12 @@ mod tests {
         assert_eq!(format_duration(3600.0), "01:00:00");
         assert_eq!(format_duration(-5.0), "00:00");
         assert_eq!(format_duration(f64::NAN), "00:00");
+    }
+
+    #[test]
+    fn printable_strips_escape_and_control_chars() {
+        assert_eq!(printable("normal.txt"), "normal.txt");
+        assert_eq!(printable("\x1b[31mred\r\n"), "?[31mred??");
+        assert_eq!(printable("Ação 100%"), "Ação 100%");
     }
 }
