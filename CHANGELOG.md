@@ -4,6 +4,31 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- `scripts/regression.ps1`: análise de regressão contra uma versão publicada (dry-run com a
+  configuração, `--init-config` e compactação LZX real com relatório JSON, comparados lado a lado).
+- Aviso na TUI e no modo `--no-tui` quando um `compact.exe` em execução não entra no Job Object
+  (ele sobreviveria a um encerramento abrupto do compact-runner).
+
+### Alterado
+
+- Regras de arquitetura viram verificação: `#![deny(unsafe_code)]` com exceção só em `platform`
+  e no novo módulo `winhttp` (transporte do auto-updater), e `clippy.toml` com
+  `disallowed-methods` para processos filhos, terminal, panic hook, `process::exit`,
+  `thread::sleep` e `LoadLibrary*`.
+- `cargo audit` falha também em avisos (`.cargo/audit.toml`), audita o `fuzz/Cargo.lock` e roda
+  todo dia no CI, além de a cada push.
+- `scripts/package.ps1` exige PowerShell 7 (`#Requires`), e o toolchain do fuzz inclui `rustfmt`.
+- SHA-256 em hex num único `sha256_hex`, com teste de vetores conhecidos (FIPS 180-2).
+- Teste de cancelamento do runner guiado por evento, sem `sleep`.
+
+### Removido
+
+- Clone sem uso (`shown`) no planejador de `[[folders]]`.
+
 ## [0.1.4] - 2026-12-10
 
 ### Alterado

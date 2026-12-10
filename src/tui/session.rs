@@ -37,6 +37,10 @@ type PanicHook = Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'sta
 struct PanicHookGuard(Option<PanicHook>);
 
 impl Drop for PanicHookGuard {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "devolve o panic hook original ao sair da TerminalSession"
+    )]
     fn drop(&mut self) {
         if let Some(orig) = self.0.take() {
             std::panic::set_hook(Box::new(move |info| orig(info)));
@@ -58,6 +62,10 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a TerminalSession é o único ponto que abre o terminal e troca o panic hook"
+    )]
     pub fn enter() -> Result<Self> {
         let theme = theme::init_from_env();
 
@@ -134,6 +142,10 @@ impl TerminalSession {
         self.restore_terminal();
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "restauração do terminal pela própria TerminalSession"
+    )]
     fn restore_terminal(&mut self) {
         if self.closed {
             return;

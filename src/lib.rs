@@ -1,3 +1,6 @@
+// `unsafe` fica restrito aos adaptadores Win32 (`platform`, `winhttp`) e ao hook de crash do fuzz.
+#![deny(unsafe_code)]
+
 mod cli;
 mod config;
 mod discovery;
@@ -6,11 +9,15 @@ mod discovery;
 #[doc(hidden)]
 pub mod fuzz_api;
 mod parser;
+#[expect(unsafe_code, reason = "adaptadores Win32 (FFI)")]
 mod platform;
 mod report;
 mod runner;
 mod tui;
 mod update;
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "transporte WinHTTP (FFI)")]
+mod winhttp;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -382,6 +389,9 @@ fn print_plain_event(ev: &RunnerEvent) {
             } else {
                 println!("[{now}] -- [{}] Unidade indisponível", report.label);
             }
+        }
+        RunnerEvent::Warning { message, .. } => {
+            eprintln!("[{now}] AVISO {}", crate::report::printable(message));
         }
         RunnerEvent::DriveStarted { .. }
         | RunnerEvent::FolderDirCount { .. }

@@ -26,6 +26,17 @@ use crate::update::{extract_exe_from_zip, parse_release_json, parse_version};
 /// hook padrão do `libfuzzer-sys` encerra via `__fastfail` (`STATUS_STACK_BUFFER_OVERRUN`), que
 /// o libFuzzer não intercepta, e a entrada que falhou se perde. O `abort()` da CRT levanta
 /// `SIGABRT`, que o libFuzzer trata gravando a entrada em `fuzz/artifacts/<alvo>/`.
+#[cfg_attr(
+    windows,
+    expect(
+        unsafe_code,
+        reason = "abort() da CRT para o libFuzzer gravar a entrada"
+    )
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "hook de crash dos alvos de fuzz (fora do binário publicado)"
+)]
 pub fn install_crash_hook() {
     #[cfg(windows)]
     {

@@ -641,7 +641,6 @@ fn plan_standalone_folders_for_drive(
 
     for idx in top_level_indices {
         let rel = ctx.rules[idx].rel.clone();
-        let shown = ctx.rules[idx].shown.clone();
         let alg = ctx.rules[idx].algorithm;
         let rule_path = drive_rules[idx].path.clone();
         let rel_display =
@@ -699,7 +698,6 @@ fn plan_standalone_folders_for_drive(
                 recursive: true,
             });
         }
-        let _ = shown;
     }
 
     let WalkCtx {

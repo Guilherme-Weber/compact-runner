@@ -1,0 +1,5 @@
+# Avisos do cargo audit (yanked, unmaintained, unsound) falham como vulnerabilidades,
+# localmente e no CI. Aceitar um aviso exige listar o ID em [advisories] ignore.
+[output]
+deny = ["warnings"]
+quiet = false

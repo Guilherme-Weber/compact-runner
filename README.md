@@ -33,14 +33,33 @@ cargo clippy --all-targets --locked -- -D warnings
 # Testes unitários, testes de renderização TUI (TestBackend), updater e integração paralela
 cargo test --locked
 
-# Auditoria de segurança de dependências
+# Auditoria de dependências (avisos como yanked e unmaintained também falham: .cargo/audit.toml)
 cargo audit
+cargo audit -f fuzz/Cargo.lock
 
-# Gerar o executável portátil `compact-runner.exe` na raiz + ZIP em `dist/`
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1
+# Gerar o executável portátil `compact-runner.exe` na raiz + ZIP em `dist/` (PowerShell 7)
+pwsh -File scripts/package.ps1
 ```
 
 O executável `compact-runner.exe` inclui manifesto UAC (`requireAdministrator`), hardening `/DEPENDENTLOADFLAG:0x800` e é compilado com `--remap-path-prefix` (sem vazar caminhos locais).
+
+Regras de arquitetura são verificadas pelo compilador e pelo clippy, não só documentadas:
+`unsafe` é negado no crate e liberado apenas nos adaptadores Win32 (`platform`, `winhttp`), e o
+`clippy.toml` restringe a pontos autorizados a criação de processos filhos (Job Object), a
+abertura do terminal (`TerminalSession`), o panic hook, `process::exit`, `thread::sleep` e
+`LoadLibrary*`. A mensagem do lint diz o que usar no lugar.
+
+### Análise de regressão
+
+`scripts/regression.ps1` compara a árvore atual com uma versão publicada: compila os dois lados
+(sem o manifesto UAC) e compara o dry-run com a configuração, o `--init-config` e uma
+compactação LZX real de dados de teste com relatório JSON. Não exige elevação e trabalha só em
+uma pasta temporária.
+
+```powershell
+pwsh -File scripts/regression.ps1                    # contra a tag anterior ao HEAD
+pwsh -File scripts/regression.ps1 -Baseline v0.1.3
+```
 
 ### Fuzzing
 
@@ -55,7 +74,7 @@ que encerra pelo `abort()` da CRT: assim o libFuzzer intercepta a falha e grava 
 
 ```powershell
 # Pré-requisitos (uma vez): o nightly fixado em fuzz/rust-toolchain.toml e o cargo-fuzz
-rustup toolchain install nightly-2026-12-10 --profile minimal
+rustup toolchain install nightly-2026-12-10 --profile minimal --component rustfmt
 cargo install cargo-fuzz --version 0.13.2 --locked
 
 # Todos os alvos por 60 s cada (localiza o runtime do ASan do MSVC; não exige elevação)

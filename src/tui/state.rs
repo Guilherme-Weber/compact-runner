@@ -509,6 +509,14 @@ impl AppState {
                     }
                 }
             }
+            RunnerEvent::Warning { drive_idx, message } => {
+                if let Some(d) = self.drives.get_mut(drive_idx) {
+                    d.push_log(CompactLogLine {
+                        text: format!("aviso: {}", printable(&message)),
+                        kind: CompactLogKind::FileErr,
+                    });
+                }
+            }
             RunnerEvent::FolderFinished { drive_idx, report } => {
                 if let Some(d) = self.drives.get_mut(drive_idx) {
                     d.folders_done += 1;
@@ -823,6 +831,24 @@ mod tests {
         assert_eq!(
             app.drives[0].logs.back().unwrap().text,
             format!("line {}", MAX_LOGS_PER_DRIVE + 149)
+        );
+    }
+
+    #[test]
+    fn runner_warning_lands_in_drive_log_as_sanitized_error_line() {
+        let mut app = AppState::new(&sample_plans(), true);
+        app.apply_event(RunnerEvent::Warning {
+            drive_idx: 1,
+            message: "fora do Job Object\x1b[2J".to_owned(),
+        });
+        let last = app.drives[1].logs.back().unwrap();
+        assert_eq!(last.text, "aviso: fora do Job Object?[2J");
+        assert_eq!(last.kind, CompactLogKind::FileErr);
+        assert!(
+            app.drives[0]
+                .logs
+                .iter()
+                .all(|l| !l.text.starts_with("aviso:"))
         );
     }
 }

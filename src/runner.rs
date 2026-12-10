@@ -70,6 +70,11 @@ pub enum RunnerEvent {
         live_errors: u64,
         log_lines: VecDeque<CompactLogLine>,
     },
+    /// Non-fatal problem worth showing to the user (TUI log box and `--no-tui` output).
+    Warning {
+        drive_idx: usize,
+        message: String,
+    },
     FolderFinished {
         drive_idx: usize,
         report: FolderReport,
@@ -341,6 +346,10 @@ enum ProcessExit {
     WaitFailed,
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "único spawn do compact.exe; o filho é associado ao Job Object logo em seguida"
+)]
 async fn run_single_folder(
     drive_idx: usize,
     task: &FolderTask,
@@ -432,9 +441,18 @@ async fn run_single_folder(
         }
     };
 
-    if let Some(pid) = child.id() {
-        // Best-effort assignment: process may already have exited very quickly on empty dirs.
-        let _ = job.assign_pid(pid);
+    // A child that already exited (empty folder) also fails to join the job: warn only when
+    // compact.exe is still running, because then it would outlive a crashed compact-runner.
+    if let Some(pid) = child.id()
+        && let Err(err) = job.assign_pid(pid)
+        && matches!(child.try_wait(), Ok(None))
+    {
+        let _ = tx.send(RunnerEvent::Warning {
+            drive_idx,
+            message: format!(
+                "compact.exe (PID {pid}) fora do Job Object: não será encerrado se o compact-runner fechar ({err:#})"
+            ),
+        });
     }
 
     let stdout = child.stdout.take();
@@ -804,33 +822,47 @@ The compression ratio is 2,0 to 1.
     #[tokio::test]
     async fn stream_runner_handles_mid_stream_cancellation_and_preserves_dirs() {
         let (mut writer, reader) = tokio::io::duplex(1024);
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let task = sample_task("Cancel");
+        writer
+            .write_all(b" Compressing files in C:\\Cancel\\Sub\\\n")
+            .await
+            .unwrap();
 
+        // Cancels as soon as the runner publishes the directory (event-driven, no timing).
         let cancel_trigger = cancel.clone();
-        tokio::spawn(async move {
-            let _ = writer
-                .write_all(b" Compressing files in C:\\Cancel\\Sub\\\n")
-                .await;
-            let _ = writer.flush().await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            cancel_trigger.cancel();
-            // Keep writer alive briefly so select! reacts to cancel rather than EOF.
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let watcher = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if let RunnerEvent::FolderProgress {
+                    live_dirs_visited: 1,
+                    ..
+                } = ev
+                {
+                    cancel_trigger.cancel();
+                    return;
+                }
+            }
         });
 
-        let report = execute_folder_streams(
-            0,
-            &task,
-            Some(reader),
-            Some(tokio::io::empty()),
-            &tx,
-            &cancel,
-            Instant::now(),
-            |c| async move { (c, ProcessExit::WaitFailed) },
+        // `writer` stays open until the end: the runner can only stop through cancellation.
+        let report = tokio::time::timeout(
+            Duration::from_secs(10),
+            execute_folder_streams(
+                0,
+                &task,
+                Some(reader),
+                Some(tokio::io::empty()),
+                &tx,
+                &cancel,
+                Instant::now(),
+                |c| async move { (c, ProcessExit::WaitFailed) },
+            ),
         )
-        .await;
+        .await
+        .expect("runner must stop on cancellation, not wait for EOF");
+        watcher.await.unwrap();
+        drop(writer);
 
         assert_eq!(report.status, FolderStatus::Cancelled);
         assert_eq!(report.directories_scanned, 1);

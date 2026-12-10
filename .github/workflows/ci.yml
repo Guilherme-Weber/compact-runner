@@ -7,6 +7,9 @@ on:
     branches: ['**']
   pull_request:
   workflow_call:
+  # Diario: advisories novos (RustSec) aparecem mesmo sem push no repositorio.
+  schedule:
+    - cron: '23 9 * * *'
 
 permissions:
   contents: read
@@ -34,8 +37,11 @@ jobs:
       - name: Pacote
         shell: pwsh
         run: ./scripts/package.ps1
+      # .cargo/audit.toml: avisos (yanked, unmaintained, unsound) tambem falham.
       - name: Auditoria de dependencias
-        run: cargo audit
+        run: |
+          cargo audit
+          cargo audit -f fuzz/Cargo.lock
       - name: Sem caracteres de controle nos arquivos de texto
         shell: bash
         run: |

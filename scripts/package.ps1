@@ -14,6 +14,8 @@
     .\scripts\package.ps1
     .\scripts\package.ps1 -RequireNotes
 #>
+#Requires -Version 7.0
+# Windows PowerShell 5.1 le o .ps1 e grava o notes.md em ANSI: acentos do CHANGELOG quebram.
 [CmdletBinding()]
 param(
     [switch]$NoBuild,
