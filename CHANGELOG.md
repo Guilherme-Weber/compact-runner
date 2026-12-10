@@ -33,6 +33,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 - Clone sem uso (`shown`) no planejador de `[[folders]]`.
 
+### Segurança
+
+- `compact.exe` é iniciado pelo caminho absoluto do diretório do sistema (`GetSystemDirectoryW`).
+  Com o nome sem caminho, o Windows procurava antes na pasta do `compact-runner.exe`, e um
+  `compact.exe` colocado ao lado dele rodaria como administrador.
+
 ## [0.1.4] - 2026-12-10
 
 ### Alterado

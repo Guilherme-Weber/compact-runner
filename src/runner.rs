@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_incremental};
 use crate::parser::{FolderParseAccumulator, ParsedLine};
-use crate::platform::{ChildJobObject, DiskSpaceSnapshot, query_disk_space};
+use crate::platform::{ChildJobObject, DiskSpaceSnapshot, query_disk_space, system_program_path};
 use crate::report::{
     DriveReport, FinalReport, FolderReport, FolderStatus, free_space_delta, printable,
 };
@@ -400,23 +400,28 @@ async fn run_single_folder(
         None
     };
 
-    let mut cmd = Command::new("compact.exe");
-    cmd.args(task.compact_args())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    // Absolute System32 path: a bare name would also search the folder of compact-runner.exe.
+    let spawned = system_program_path("compact.exe").and_then(|program| {
+        let mut cmd = Command::new(program);
+        cmd.args(task.compact_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
-    if walks_tree {
-        cmd.current_dir(&task.path);
-    }
+        if walks_tree {
+            cmd.current_dir(&task.path);
+        }
 
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
 
-    let mut child = match cmd.spawn() {
+        cmd.spawn()
+    });
+
+    let mut child = match spawned {
         Ok(c) => c,
         Err(err) => {
             count_cancel.cancel();

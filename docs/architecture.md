@@ -41,6 +41,7 @@ The binary runs elevated (`requireAdministrator` manifest), so it is hardened ag
 
 - `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` at start, and `/DEPENDENTLOADFLAG:0x800` at link time, restrict DLL loading to `System32`.
 - Static CRT (`+crt-static`): no `vcruntime` DLL to hijack.
+- `compact.exe` is started by its absolute path from `GetSystemDirectoryW`. A bare program name would make Windows search the folder of `compact-runner.exe` before `System32`, so a `compact.exe` planted next to the binary would run elevated.
 - Release builds use `--remap-path-prefix`, so local paths do not end up in the binary.
 - `#![deny(unsafe_code)]` for the crate. Only `platform` and `winhttp` are allowed `unsafe`, each with an `#[expect(unsafe_code)]` and a reason.
 - `clippy.toml` `disallowed-methods` lists process spawning, terminal init and restore, panic hooks, `process::exit`, `thread::sleep`, and `LoadLibrary*`. The single authorized call site of each carries an `#[expect(clippy::disallowed_methods)]` with its reason, so a second one fails CI.

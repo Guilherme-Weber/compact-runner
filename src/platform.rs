@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use windows::{
             },
             LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
             Memory::{GlobalLock, GlobalUnlock},
+            SystemInformation::GetSystemDirectoryW,
             Threading::{
                 GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SET_QUOTA,
                 PROCESS_TERMINATE,
@@ -98,6 +99,35 @@ pub fn harden_dll_search() {
 
 #[cfg(not(windows))]
 pub fn harden_dll_search() {}
+
+/// Absolute path of a program in the Windows system directory (`GetSystemDirectoryW`).
+///
+/// A bare `Command::new("compact.exe")` searches the directory of `compact-runner.exe` before
+/// `System32`, so a planted `compact.exe` next to the binary would run elevated. Spawning by
+/// absolute path removes that search.
+#[cfg(windows)]
+pub fn system_program_path(file_name: &str) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    const MAX_PATH: usize = 260;
+    let mut buf = [0u16; MAX_PATH];
+    // SAFETY: `buf` is a valid, writable UTF-16 buffer; the API writes at most `buf.len()` units.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if len == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // On a buffer too small the return value is the required size, including the terminator.
+    let dir = buf
+        .get(..len)
+        .filter(|_| len < buf.len())
+        .ok_or_else(|| std::io::Error::other("caminho do diretório do sistema excede MAX_PATH"))?;
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(dir)).join(file_name))
+}
+
+#[cfg(not(windows))]
+pub fn system_program_path(file_name: &str) -> std::io::Result<PathBuf> {
+    Ok(PathBuf::from(file_name))
+}
 
 /// Installs a Windows console control handler so Ctrl+Break or closing the window triggers
 /// graceful teardown (stopping child `compact.exe` processes and restoring the terminal).
@@ -312,5 +342,26 @@ impl ChildJobObject {
 
     pub fn assign_pid(&self, _pid: u32) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::system_program_path;
+
+    #[test]
+    fn system_program_path_is_absolute_and_inside_system32() {
+        let path = system_program_path("compact.exe").expect("GetSystemDirectoryW");
+        assert!(path.is_absolute(), "{}", path.display());
+        assert!(path.is_file(), "{} deveria existir", path.display());
+        let dir = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str());
+        assert!(
+            dir.is_some_and(|d| d.eq_ignore_ascii_case("System32")),
+            "{}",
+            path.display()
+        );
     }
 }
