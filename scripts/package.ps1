@@ -91,6 +91,7 @@ Copy-Item $exePath $stage
 Copy-Item (Join-Path $root 'compact-runner.toml') $stage
 Copy-Item (Join-Path $root 'LICENSE') $stage
 Copy-Item (Join-Path $root 'README.md') $stage
+Copy-Item (Join-Path $root 'README.pt-BR.md') $stage
 Copy-Item (Join-Path $root 'CHANGELOG.md') $stage
 Copy-Item (Join-Path $root 'SECURITY.md') $stage
 

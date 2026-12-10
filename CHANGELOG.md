@@ -6,6 +6,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.1.5] - 2026-12-10
+
 ### Adicionado
 
 - `scripts/regression.ps1`: análise de regressão contra uma versão publicada (dry-run com a
@@ -26,6 +28,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - `cargo audit` falha também em avisos (`.cargo/audit.toml`), audita o `fuzz/Cargo.lock` e roda
   todo dia no CI, além de a cada push.
 - `scripts/package.ps1` exige PowerShell 7 (`#Requires`), e o toolchain do fuzz inclui `rustfmt`.
+- O ZIP da release inclui também o `README.pt-BR.md`.
+- `siphasher` 1.0.4 → 1.0.5 (patch).
 - SHA-256 em hex num único `sha256_hex`, com teste de vetores conhecidos (FIPS 180-2).
 - Teste de cancelamento do runner guiado por evento, sem `sleep`.
 

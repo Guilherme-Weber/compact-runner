@@ -49,14 +49,14 @@
 - **Hardened elevated process:** UAC `requireAdministrator` manifest, `SetDefaultDllDirectories(SYSTEM32)`, `/DEPENDENTLOADFLAG:0x800`, static CRT, `--remap-path-prefix` (no local paths in the binary), and `compact.exe` started by its absolute `System32` path. `unsafe` code is denied by the compiler outside the two Win32 adapter modules.
 - **Verified updates:** the auto-updater downloads over HTTPS (WinHTTP, native TLS), checks the SHA-256 digest published by GitHub and the PE header, replaces only `compact-runner.exe` (never your `compact-runner.toml`), and rolls back on error.
 - **Tested:** 89 unit tests, 7 `cargo-fuzz` targets for every parser of external data (fuzzed weekly in CI), daily `cargo audit` that also fails on yanked or unmaintained crates, and a regression script that compares each change with the last release.
-- **Size:** one portable `compact-runner.exe` of 3.06 MB (v0.1.4), no runtime dependencies.
+- **Size:** one portable `compact-runner.exe` of 3.07 MB (v0.1.5), no runtime dependencies.
 
 Details in [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md).
 
 ## Installation
 
 1. Download `compact-runner-<version>-win64.zip` from the [latest release](https://github.com/Guilherme-Weber/compact-runner/releases/latest).
-2. Extract it to a folder you keep (for example `C:\Tools\compact-runner`). The ZIP contains `compact-runner.exe`, the default `compact-runner.toml`, and the license, README, changelog, and security policy.
+2. Extract it to a folder you keep (for example `C:\Tools\compact-runner`). The ZIP contains `compact-runner.exe`, the default `compact-runner.toml`, and the license, the READMEs (English and Brazilian Portuguese), changelog, and security policy.
 3. Review `compact-runner.toml`, then run `compact-runner.exe`. Windows asks for administrator rights.
 
 > [!NOTE]

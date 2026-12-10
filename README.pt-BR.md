@@ -49,14 +49,14 @@ O `compact-runner` compacta discos inteiros com o `compact.exe` do próprio Wind
 - **Processo elevado endurecido:** manifesto UAC `requireAdministrator`, `SetDefaultDllDirectories(SYSTEM32)`, `/DEPENDENTLOADFLAG:0x800`, CRT estático, `--remap-path-prefix` (sem caminhos locais no binário) e `compact.exe` iniciado pelo caminho absoluto do `System32`. O compilador nega código `unsafe` fora dos dois módulos adaptadores Win32.
 - **Atualizações verificadas:** o auto-updater baixa por HTTPS (WinHTTP, TLS nativo), confere o digest SHA-256 publicado pelo GitHub e o cabeçalho PE, substitui só o `compact-runner.exe` (nunca o seu `compact-runner.toml`) e desfaz a troca em caso de erro.
 - **Testado:** 89 testes de unidade, 7 alvos de `cargo-fuzz` para cada parser de dados externos (fuzzing semanal na CI), `cargo audit` diário que também falha em crates yanked ou sem manutenção, e um script de regressão que compara cada mudança com a última versão.
-- **Tamanho:** um único `compact-runner.exe` portátil de 3,06 MB (v0.1.4), sem dependências de runtime.
+- **Tamanho:** um único `compact-runner.exe` portátil de 3,07 MB (v0.1.5), sem dependências de runtime.
 
 Detalhes em [docs/architecture.md](docs/architecture.md) e [docs/development.md](docs/development.md) (em inglês).
 
 ## Instalação
 
 1. Baixe `compact-runner-<versão>-win64.zip` da [última versão](https://github.com/Guilherme-Weber/compact-runner/releases/latest).
-2. Extraia numa pasta permanente (por exemplo `C:\Tools\compact-runner`). O ZIP traz o `compact-runner.exe`, o `compact-runner.toml` padrão, a licença, o README, o changelog e a política de segurança.
+2. Extraia numa pasta permanente (por exemplo `C:\Tools\compact-runner`). O ZIP traz o `compact-runner.exe`, o `compact-runner.toml` padrão, a licença, os READMEs (inglês e português), o changelog e a política de segurança.
 3. Revise o `compact-runner.toml` e execute o `compact-runner.exe`. O Windows pede permissão de administrador.
 
 > [!NOTE]
