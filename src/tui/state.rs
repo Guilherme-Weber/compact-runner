@@ -767,8 +767,8 @@ mod tests {
 
     fn empty_final_report() -> FinalReport {
         FinalReport {
-            started_at: chrono::Local::now(),
-            finished_at: chrono::Local::now(),
+            started_at: jiff::ZonedDateTime::now(),
+            finished_at: jiff::ZonedDateTime::now(),
             total_duration_secs: 1.0,
             cancelled: false,
             elevated: true,

@@ -18,8 +18,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use chrono::Local;
 use clap::Parser;
+use jiff::ZonedDateTime;
 
 use crate::cli::{CliArgs, LaunchMode};
 use crate::config::{AppConfig, DEFAULT_CONFIG_FILENAME, exe_config_path};
@@ -278,7 +278,7 @@ async fn run_plain(
 ) -> FinalReport {
     println!(
         "[{}] Iniciando compactação paralela em {} disco(s) (Admin: {})...",
-        Local::now().format("%H:%M:%S"),
+        ZonedDateTime::now().strftime("%H:%M:%S"),
         plans.len(),
         if elevated { "Sim" } else { "Não" },
     );
@@ -287,7 +287,7 @@ async fn run_plain(
         for warning in &plan.warnings {
             eprintln!(
                 "[{}] AVISO [{}] {warning}",
-                Local::now().format("%H:%M:%S"),
+                ZonedDateTime::now().strftime("%H:%M:%S"),
                 plan.label
             );
         }
@@ -309,12 +309,12 @@ async fn run_plain(
         tokio::select! {
             _ = &mut ctrl_c, if ctrl_c_armed => {
                 ctrl_c_armed = false;
-                println!("[{}] Ctrl+C recebido — cancelando processos compact.exe...", Local::now().format("%H:%M:%S"));
+                println!("[{}] Ctrl+C recebido — cancelando processos compact.exe...", ZonedDateTime::now().strftime("%H:%M:%S"));
                 run.cancel();
             }
 
             _ = wait_console_stop(), if !run.is_cancelled() => {
-                println!("[{}] Sinal de encerramento recebido — cancelando processos compact.exe...", Local::now().format("%H:%M:%S"));
+                println!("[{}] Sinal de encerramento recebido — cancelando processos compact.exe...", ZonedDateTime::now().strftime("%H:%M:%S"));
                 run.cancel();
             }
 
@@ -336,7 +336,7 @@ async fn run_plain(
 }
 
 fn print_plain_event(ev: &RunnerEvent) {
-    let now = Local::now().format("%H:%M:%S");
+    let now = ZonedDateTime::now().strftime("%H:%M:%S");
     match ev {
         RunnerEvent::FolderStarted { path, .. } => {
             println!("[{now}] >> Compactando: {path}");

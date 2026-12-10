@@ -55,7 +55,7 @@ que encerra pelo `abort()` da CRT: assim o libFuzzer intercepta a falha e grava 
 
 ```powershell
 # Pré-requisitos (uma vez): o nightly fixado em fuzz/rust-toolchain.toml e o cargo-fuzz
-rustup toolchain install nightly-2026-11-28 --profile minimal
+rustup toolchain install nightly-2026-12-10 --profile minimal
 cargo install cargo-fuzz --version 0.13.2 --locked
 
 # Todos os alvos por 60 s cada (localiza o runtime do ASan do MSVC; não exige elevação)

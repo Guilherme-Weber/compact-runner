@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -89,7 +89,7 @@ pub enum RunStep {
 /// Coordinates per-drive worker tasks, cancellation, event streaming, and `FinalReport` assembly
 /// for both `--no-tui` (`run_plain`) and interactive TUI (`run_tui`).
 pub struct ActiveRun {
-    started_at_wall: DateTime<Local>,
+    started_at_wall: ZonedDateTime,
     started_instant: Instant,
     elevated: bool,
     rx: mpsc::UnboundedReceiver<RunnerEvent>,
@@ -108,7 +108,7 @@ impl ActiveRun {
         let workers = spawn_drive_workers(plans, &tx, &cancel, job);
 
         Self {
-            started_at_wall: Local::now(),
+            started_at_wall: ZonedDateTime::now(),
             started_instant: Instant::now(),
             elevated,
             rx,
@@ -167,8 +167,8 @@ impl ActiveRun {
     pub fn build_report(&self, force_cancelled: bool) -> FinalReport {
         let drives: Vec<DriveReport> = self.collected.iter().flatten().cloned().collect();
         FinalReport {
-            started_at: self.started_at_wall,
-            finished_at: Local::now(),
+            started_at: self.started_at_wall.clone(),
+            finished_at: ZonedDateTime::now(),
             total_duration_secs: self.started_instant.elapsed().as_secs_f64(),
             cancelled: force_cancelled || self.cancel.is_cancelled(),
             elevated: self.elevated,

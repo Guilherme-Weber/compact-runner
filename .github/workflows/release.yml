@@ -71,7 +71,7 @@ jobs:
   publish:
     needs: build
     if: github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Ambiente `release`: regras de proteção (revisor, tags permitidas) configuráveis no GitHub
     # antes do único job com permissão de escrita.
     environment: release

@@ -454,7 +454,7 @@ fn http_get_once(
     if session.0.is_null() {
         return Err(format!(
             "WinHttpOpen: {}",
-            windows::core::Error::from_win32()
+            windows::core::Error::from_thread()
         ));
     }
 
@@ -464,7 +464,7 @@ fn http_get_once(
     // SAFETY: `session.0` is valid and `h` is null-terminated UTF-16.
     let conn = WinHttpHandle(unsafe { WinHttpConnect(session.0, PCWSTR(h.as_ptr()), 443, 0) });
     if conn.0.is_null() {
-        return Err(format!("{host}: {}", windows::core::Error::from_win32()));
+        return Err(format!("{host}: {}", windows::core::Error::from_thread()));
     }
 
     // SAFETY: `conn.0` is valid and strings are null-terminated UTF-16.
@@ -480,7 +480,7 @@ fn http_get_once(
         )
     });
     if req.0.is_null() {
-        return Err(format!("{url}: {}", windows::core::Error::from_win32()));
+        return Err(format!("{url}: {}", windows::core::Error::from_thread()));
     }
 
     let disable_redirects = WINHTTP_DISABLE_REDIRECTS.to_le_bytes();

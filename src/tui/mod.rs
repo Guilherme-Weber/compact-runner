@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use chrono::Local;
+use jiff::ZonedDateTime;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -253,7 +253,7 @@ pub async fn run_tui(
                                         if let Some(ref rep) = app.final_report {
                                             let filename = format!(
                                                 "compact-report-{}.txt",
-                                                Local::now().format("%Y%m%d-%H%M%S")
+                                                ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")
                                             );
                                             let path = PathBuf::from(&filename);
                                             app.status_notice = match rep.export_to_file(&path) {

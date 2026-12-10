@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 #[cfg(windows)]
 use windows::{
     Win32::{
-        Foundation::{BOOL, CloseHandle, HANDLE, HGLOBAL},
+        Foundation::{CloseHandle, HANDLE, HGLOBAL},
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
@@ -30,7 +30,7 @@ use windows::{
             },
         },
     },
-    core::HSTRING,
+    core::{BOOL, HSTRING},
 };
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]

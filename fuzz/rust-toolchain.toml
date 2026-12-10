@@ -2,5 +2,5 @@
 # reproduzível e só muda de compilador por decisão explícita. O projeto principal segue no
 # toolchain estável do rust-toolchain.toml da raiz.
 [toolchain]
-channel = "nightly-2026-11-28"
+channel = "nightly-2026-12-10"
 profile = "minimal"

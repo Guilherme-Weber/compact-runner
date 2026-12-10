@@ -4,6 +4,25 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [0.1.4] - 2026-12-10
+
+### Alterado
+
+- `chrono` (sem mantenedor, RUSTSEC-2026-0543) substituído por `jiff` 1.x. O relatório JSON
+  exportado mantém as datas em RFC 3339 com offset (ex. `2026-11-28T10:00:00-03:00`), sem a
+  anotação de fuso.
+- Dependências atualizadas para as versões mais recentes: `windows` 0.101, `toml` 1.x,
+  `sha2` 0.11, `serde_json` 1.0.157 e demais atualizações compatíveis.
+- Toolchain Rust 1.100.1 e nightly do fuzz `nightly-2026-12-10`.
+- CI: `cargo-audit` 0.23.0, `taiki-e/install-action` 2.90.18 e job de publicação em
+  `ubuntu-26.04`.
+
+### Segurança
+
+- `serde_json` 1.0.157 corrige RUSTSEC-2026-0649, RUSTSEC-2026-0650 (estouro de pilha ao ler
+  JSON não confiável, como o da API de releases usada pelo auto-updater) e RUSTSEC-2026-0659.
+- `cargo audit` sem nenhum aviso permitido.
+
 ## [0.1.3] - 2026-12-03
 
 ### Adicionado

@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local};
 use humansize::{BINARY, format_size};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::platform::DiskSpaceSnapshot;
@@ -73,12 +73,44 @@ pub struct DriveReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinalReport {
-    pub started_at: DateTime<Local>,
-    pub finished_at: DateTime<Local>,
+    #[serde(with = "rfc3339_offset")]
+    pub started_at: ZonedDateTime,
+    #[serde(with = "rfc3339_offset")]
+    pub finished_at: ZonedDateTime,
     pub total_duration_secs: f64,
     pub cancelled: bool,
     pub elevated: bool,
     pub drives: Vec<DriveReport>,
+}
+
+/// Serializes a `ZonedDateTime` as RFC 3339 with a numeric offset (`2026-11-28T10:00:00-03:00`), without
+/// the `[time zone]` annotation jiff adds by default, so exported JSON keeps the same shape it had
+/// with chrono. Deserializing keeps the instant and the offset (as a fixed-offset time zone).
+mod rfc3339_offset {
+    use std::borrow::Cow;
+
+    use jiff::fmt::temporal::{Pieces, PiecesOffset};
+    use jiff::tz::TimeZone;
+    use jiff::{Timestamp, ZonedDateTime};
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(at: &ZonedDateTime, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&at.timestamp().display_with_offset(at.offset()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ZonedDateTime, D::Error> {
+        let text = Cow::<'de, str>::deserialize(d)?;
+        let ts: Timestamp = text.parse().map_err(D::Error::custom)?;
+        let tz = match Pieces::parse(text.as_ref())
+            .map_err(D::Error::custom)?
+            .offset()
+        {
+            Some(PiecesOffset::Numeric(n)) => TimeZone::fixed(n.offset()),
+            _ => TimeZone::UTC,
+        };
+        Ok(ts.to_zoned_datetime(tz))
+    }
 }
 
 impl FinalReport {
@@ -152,8 +184,8 @@ impl FinalReport {
         let _ = writeln!(
             out,
             " Início:  {}  |  Fim: {}  |  Duração: {}",
-            self.started_at.format("%Y-%m-%d %H:%M:%S"),
-            self.finished_at.format("%Y-%m-%d %H:%M:%S"),
+            self.started_at.strftime("%Y-%m-%d %H:%M:%S"),
+            self.finished_at.strftime("%Y-%m-%d %H:%M:%S"),
             format_duration(self.total_duration_secs),
         );
         let _ = writeln!(
@@ -291,7 +323,8 @@ pub fn format_duration(secs: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::civil::date;
+    use jiff::tz::{TimeZone, offset};
 
     use super::*;
 
@@ -338,9 +371,12 @@ mod tests {
     }
 
     fn report(drives: Vec<DriveReport>) -> FinalReport {
-        let at = Local.with_ymd_and_hms(2026, 11, 28, 10, 0, 0).unwrap();
+        let at = date(2026, 11, 28)
+            .at(10, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::fixed(offset(-3)))
+            .unwrap();
         FinalReport {
-            started_at: at,
+            started_at: at.clone(),
             finished_at: at,
             total_duration_secs: 3661.0,
             cancelled: false,
@@ -414,6 +450,13 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
         assert_eq!(back.total_saved_bytes(), 4096);
         assert_eq!(back.drives[0].folders[0].status, FolderStatus::Completed);
+        assert_eq!(back.started_at, rep.started_at);
+        assert_eq!(back.started_at.offset(), offset(-3));
+        let json = fs::read_to_string(&json_path).unwrap();
+        assert!(
+            json.contains(r#""started_at": "2026-11-28T10:00:00-03:00""#),
+            "{json}"
+        );
 
         let txt_path = dir.join("relatorio.txt");
         rep.export_to_file(&txt_path).unwrap();
