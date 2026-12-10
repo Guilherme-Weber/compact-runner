@@ -12,6 +12,10 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   configuração, `--init-config` e compactação LZX real com relatório JSON, comparados lado a lado).
 - Aviso na TUI e no modo `--no-tui` quando um `compact.exe` em execução não entra no Job Object
   (ele sobreviveria a um encerramento abrupto do compact-runner).
+- README em inglês (`README.md`) com versão em português (`README.pt-BR.md`), capturas da TUI e
+  documentação em `docs/` (configuração, arquitetura e desenvolvimento).
+- `scripts/screenshots.ps1`: gera `docs/images/run.png` e `menu.png` a partir dos dados fixos
+  dos testes da interface (navegador headless em 2x DPI).
 
 ### Alterado
 

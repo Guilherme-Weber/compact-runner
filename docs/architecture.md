@@ -1,0 +1,55 @@
+# Architecture
+
+`compact-runner` is a single Rust binary (`src/main.rs` calls `compact_runner::run()`). The library is split so that planning, parsing, and rendering are pure and testable, and every Windows API call goes through two small adapter modules.
+
+## Modules
+
+| Module | Role |
+| --- | --- |
+| `cli` | Command-line options (`clap`) |
+| `config` | `compact-runner.toml` schema, defaults, and validation (`deny_unknown_fields`) |
+| `discovery` | Builds one `DrivePlan` per drive: first-level folders, nested exclusions, `[[folders]]` splits, junctions, warnings. File system access goes through a trait, so planning is tested without touching disks |
+| `runner` | One async worker per drive; spawns `compact.exe`, counts subfolders for the progress bar, streams `RunnerEvent`s, builds the `FinalReport` |
+| `parser` | Parses `compact.exe` output lines, including localized numbers (`1.048.576`, `2,0 to 1`) |
+| `report` | Report types, text and JSON export, byte and duration formatting |
+| `update` | Auto-updater policy: release JSON, URL and size limits, SHA-256, ZIP extraction, atomic swap |
+| `winhttp` | HTTPS transport for the updater (WinHTTP, one GET per call) |
+| `platform` | Win32 adapters: Job Object, free space, DLL search order, elevation check |
+| `tui::session` | The one terminal session: raw mode, panic hook, event reader, theme |
+| `tui::menu` | Start menu: `state` (pure transitions), `render` (pure drawing), `mod` (thin async loop) |
+| `tui::state`, `tui::ui` | Run screen state and drawing |
+| `fuzz_api` | Fuzz entry points, compiled only for tests and `cargo fuzz` |
+
+## Run flow
+
+1. `run()` parses the CLI, loads or creates the configuration, and checks elevation.
+2. Unless `--no-update` or `auto_update = false`, the update check starts on a background thread with a 5 s timeout. A network failure never blocks the program.
+3. The start menu (or `--run-all`, `--uncompact-excluded`, `--dry-run`) picks the mode, and `discovery::plan_run` builds the plans.
+4. `runner` starts one worker per drive. Each worker runs its folders in order, one `compact.exe` at a time, so drives run in parallel and a single disk never has two compressions competing for it.
+5. For every folder, a background count of subfolders feeds the `96/412 · faltam 316` progress, while `compact.exe` output is parsed line by line. Lines are flushed to the UI in bounded batches per tick, so a folder with millions of files cannot flood the channel.
+6. Free space is read before and after each drive (`GetDiskFreeSpaceExW`). The final report shows both the savings reported by `compact.exe` and the measured change in free space.
+
+## Child processes and cancellation
+
+All `compact.exe` children are assigned to one Job Object created with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If `compact-runner` exits for any reason, including a crash or closing the console window, Windows terminates the children when the job handle closes. Cancelling from the TUI also kills each running child directly.
+
+If a child cannot be assigned to the job while it is still running, the runner emits `RunnerEvent::Warning`. The TUI shows it in the drive's log and `--no-tui` prints it as `AVISO`.
+
+## Security model
+
+The binary runs elevated (`requireAdministrator` manifest), so it is hardened against code planted next to it or in the working directory:
+
+- `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` at start, and `/DEPENDENTLOADFLAG:0x800` at link time, restrict DLL loading to `System32`.
+- Static CRT (`+crt-static`): no `vcruntime` DLL to hijack.
+- Release builds use `--remap-path-prefix`, so local paths do not end up in the binary.
+- `#![deny(unsafe_code)]` for the crate. Only `platform` and `winhttp` are allowed `unsafe`, each with an `#[expect(unsafe_code)]` and a reason.
+- `clippy.toml` `disallowed-methods` lists process spawning, terminal init and restore, panic hooks, `process::exit`, `thread::sleep`, and `LoadLibrary*`. The single authorized call site of each carries an `#[expect(clippy::disallowed_methods)]` with its reason, so a second one fails CI.
+
+## Auto-updater
+
+1. `GET https://api.github.com/repos/<update_repo>/releases/latest` (JSON capped at 512 KiB).
+2. Picks the `*-win64.zip` asset and requires the `sha256:` digest that GitHub publishes for it.
+3. Downloads the ZIP over HTTPS only (64 MiB cap; up to 5 redirects, each validated by `update` as HTTPS), checks the SHA-256, and extracts only `compact-runner.exe` (64 MiB cap against ZIP bombs). The file must start with the PE `MZ` header.
+4. Swaps atomically: `compact-runner.exe` → `.old`, `.new` → `compact-runner.exe`, with rollback on error. The `.old` file is removed on the next start. `compact-runner.toml` is never touched.
+
+The release workflow also publishes a `.sha256` file and a GitHub build provenance attestation for manual verification (see the README).

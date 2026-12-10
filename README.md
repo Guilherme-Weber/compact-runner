@@ -1,142 +1,153 @@
-# compact-runner
+<div align="center">
+  <h1>compact-runner</h1>
+  <p><strong>Parallel, per-drive NTFS compression for Windows: runs <code>compact.exe</code> folder by folder with a live TUI and a space-savings report.</strong></p>
 
-Utilitário CLI/TUI em Rust para executar `compact.exe` no Windows **pasta por pasta em modo Administrador**, com **1 processo ativo por disco em paralelo** (`C:`, `D:`, `E:`, `F:`), **menu inicial interativo** (com suporte a colar caminho de pasta específica), **auto-updater via GitHub Releases**, **uma caixa de log ao vivo por disco** na TUI, **painel de status da run abaixo** e relatório consolidado de espaço economizado.
+  <p>
+    <a href="https://github.com/Guilherme-Weber/compact-runner/releases/latest"><img src="https://img.shields.io/github/v/release/Guilherme-Weber/compact-runner?style=flat-square" alt="Latest release" /></a>
+    <a href="https://github.com/Guilherme-Weber/compact-runner/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Guilherme-Weber/compact-runner/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Guilherme-Weber/compact-runner?style=flat-square" alt="MIT license" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4?style=flat-square" alt="Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/rust-1.100%2B-orange?style=flat-square" alt="Rust 1.100+" />
+  </p>
 
-## Configuração (`compact-runner.toml` na pasta do `.exe`)
+  <p>
+    <strong>English</strong> · <a href="README.pt-BR.md">Português (Brasil)</a>
+  </p>
+</div>
 
-Ao abrir, o programa lê (ou cria automaticamente, se não existir) `compact-runner.toml` **na mesma pasta do `compact-runner.exe`**:
+<p align="center">
+  <img src="docs/images/run.png" alt="compact-runner run screen: one live log box per drive (C: XPRESS4K, D:, E:, F: LZX) and the run status panel with per-drive progress and space saved" width="100%" />
+</p>
 
-- **Disco `C:`**: `compact /C /S /A /I /EXE:XPRESS4K` em todas as pastas de 1º nível, exceto `Windows`, `PerfLogs`, `OneDriveTemp`, `TEMP` e as subpastas do Windows dentro de `Program Files`, `Program Files (x86)` e `ProgramData` (o app expande automaticamente essas pastas e compacta só os programas de terceiros).
-- **`C:\Modding`, `C:\Programs` e `C:\SteamGames`**: `compact /C /S /A /I /EXE:LZX`, por regras `[[folders]]`.
-- **Discos `D:`, `E:`, `F:`**: `compact /C /S /A /I /EXE:LZX` (excluindo `D:\WindowsApps` e `D:\Program Files\ModifiableWindowsApps`).
-- **`scripts/uncompact-excluded.ps1`**: lê o `compact-runner.toml` e descompacta (`compact /U /S /A /I /Q /EXE`) todas as pastas marcadas em `excludes` para alinhar o disco com a configuração (`-DryRun` para simular antes).
-- **`[[folders]]`** (opcional): define o algoritmo de uma pasta e de todas as subpastas dela; entre regras aninhadas, a mais específica vence. Uma regra dentro de outra pasta do plano divide essa pasta-pai: os arquivos soltos dela viram uma tarefa sem `/S` e cada subpasta é compactada separadamente, para que a regra interna não seja sobrescrita nem ignorada. Regras para pastas inexistentes, excluídas ou dentro de junctions geram aviso no dry-run e no log do disco (as exclusões sempre prevalecem).
-- **Validação**: chaves desconhecidas no arquivo (por exemplo, `exludes` digitado errado) interrompem a execução com erro, em vez de serem ignoradas; regras `[[folders]]` precisam de caminho absoluto com letra de unidade e não podem se repetir, e `update_repo` precisa estar no formato `dono/repositorio`.
-- **`auto_update` / `update_repo`**: verifica automaticamente novas releases no GitHub logo ao abrir (download HTTPS via WinHTTP, conferência obrigatória de SHA-256 e troca atômica preservando o `compact-runner.toml`).
+`compact-runner` compresses whole drives with the Windows built-in `compact.exe` (WOF: XPRESS4K, XPRESS8K, XPRESS16K, LZX) without touching the folders Windows needs uncompressed. It keeps one `compact.exe` running per drive in parallel, shows a live log box per drive, and ends with a report of the space saved, exportable as text or JSON. The interface is in Brazilian Portuguese; the code, documentation, and CLI flags are in English.
 
-## Fluxo ao abrir (`.\compact-runner.exe`)
+<details>
+<summary><strong>Start menu screenshot</strong></summary>
 
-Logo ao abrir, o programa inicia a verificação de atualização em segundo plano e pergunta:
+<p>The start menu shows the loaded configuration and the update check, then offers: compress everything, compress one folder (paste a path; <code>Tab</code> switches the algorithm), decompress the excluded folders, or quit.</p>
+<p><img src="docs/images/menu.png" alt="compact-runner start menu" width="100%" /></p>
 
-1. **`[1] Compactar todas as pastas (padrão)`** — basta pressionar `Enter` para rodar todos os discos/pastas configurados no `compact-runner.toml`.
-2. **`[2] Compactar uma pasta específica`** — aceita colar (`Ctrl+V` / `Win+V` / botão direito / `Shift+Ins`, inclusive com aspas do *"Copiar como caminho"* do Explorer), detecta automaticamente o algoritmo do disco daquela pasta (`Tab` alterna entre `XPRESS4K / XPRESS8K / XPRESS16K / LZX`) e compacta a pasta escolhida.
-3. **`[3] Descompactar pastas excluídas (seguir config)`** — executa `compact /U /S /A /I /EXE` em paralelo por disco em todas as pastas listadas em `excludes` no `compact-runner.toml` (pastas do Windows, etc.), com as mesmas caixas de log e progresso de subpastas (também via `--uncompact-excluded`).
-4. **`[4] Sair`** — fecha o programa.
+</details>
 
-## Compilação, Testes e Empacotamento
+## Why compact-runner
 
-```powershell
-# Formatação e lint obrigatórios antes de qualquer commit
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
+`compact /C /S` on a drive root also compresses `C:\Windows`, Windows Store packages, and other folders where compression slows the system down or breaks updates. Running it by hand, folder by folder and drive by drive, takes hours and gives no summary.
 
-# Testes unitários, testes de renderização TUI (TestBackend), updater e integração paralela
-cargo test --locked
+| Capability | `compact-runner` | `compact.exe` by hand |
+| --- | --- | --- |
+| Whole drive with nested exclusions (`Program Files\Windows Defender`) | Yes | One command per folder |
+| Different algorithm per drive and per folder (`[[folders]]`) | Yes | One command per folder |
+| Drives processed in parallel | Yes, one `compact.exe` per drive | One console per drive |
+| Skips junctions and symlinks (`skip_reparse_points`) | Yes | Manual |
+| Live progress per drive and final report (text/JSON) | Yes | Raw console output |
+| Decompress exactly what the config excludes | Yes (`--uncompact-excluded`) | Manual |
+| Scriptable (`--run-all --no-tui --export`) | Yes | Yes |
 
-# Auditoria de dependências (avisos como yanked e unmaintained também falham: .cargo/audit.toml)
-cargo audit
-cargo audit -f fuzz/Cargo.lock
+## Safety and verification
 
-# Gerar o executável portátil `compact-runner.exe` na raiz + ZIP em `dist/` (PowerShell 7)
-pwsh -File scripts/package.ps1
-```
+- **Child processes are contained:** every `compact.exe` joins a Windows Job Object with kill-on-close, so cancelling (`q`, `Ctrl+C`, closing the console) or a crash stops them. If a running child cannot join the job, the TUI and `--no-tui` output show a warning.
+- **Hardened elevated process:** UAC `requireAdministrator` manifest, `SetDefaultDllDirectories(SYSTEM32)`, `/DEPENDENTLOADFLAG:0x800`, static CRT, and `--remap-path-prefix` (no local paths in the binary). `unsafe` code is denied by the compiler outside the two Win32 adapter modules.
+- **Verified updates:** the auto-updater downloads over HTTPS (WinHTTP, native TLS), checks the SHA-256 digest published by GitHub and the PE header, replaces only `compact-runner.exe` (never your `compact-runner.toml`), and rolls back on error.
+- **Tested:** 88 unit tests, 7 `cargo-fuzz` targets for every parser of external data (fuzzed weekly in CI), daily `cargo audit` that also fails on yanked or unmaintained crates, and a regression script that compares each change with the last release.
+- **Size:** one portable `compact-runner.exe` of 3.06 MB (v0.1.4), no runtime dependencies.
 
-O executável `compact-runner.exe` inclui manifesto UAC (`requireAdministrator`), hardening `/DEPENDENTLOADFLAG:0x800` e é compilado com `--remap-path-prefix` (sem vazar caminhos locais).
+Details in [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md).
 
-Regras de arquitetura são verificadas pelo compilador e pelo clippy, não só documentadas:
-`unsafe` é negado no crate e liberado apenas nos adaptadores Win32 (`platform`, `winhttp`), e o
-`clippy.toml` restringe a pontos autorizados a criação de processos filhos (Job Object), a
-abertura do terminal (`TerminalSession`), o panic hook, `process::exit`, `thread::sleep` e
-`LoadLibrary*`. A mensagem do lint diz o que usar no lugar.
+## Installation
 
-### Análise de regressão
+1. Download `compact-runner-<version>-win64.zip` from the [latest release](https://github.com/Guilherme-Weber/compact-runner/releases/latest).
+2. Extract it to a folder you keep (for example `C:\Tools\compact-runner`). The ZIP contains `compact-runner.exe`, the default `compact-runner.toml`, and the license, README, changelog, and security policy.
+3. Review `compact-runner.toml`, then run `compact-runner.exe`. Windows asks for administrator rights.
 
-`scripts/regression.ps1` compara a árvore atual com uma versão publicada: compila os dois lados
-(sem o manifesto UAC) e compara o dry-run com a configuração, o `--init-config` e uma
-compactação LZX real de dados de teste com relatório JSON. Não exige elevação e trabalha só em
-uma pasta temporária.
+> [!NOTE]
+> `compact-runner.exe` has no Authenticode certificate, so SmartScreen may show an unknown publisher warning. Verify the download first:
 
-```powershell
-pwsh -File scripts/regression.ps1                    # contra a tag anterior ao HEAD
-pwsh -File scripts/regression.ps1 -Baseline v0.1.3
-```
-
-### Fuzzing
-
-Os parsers de dados externos são testados com `cargo-fuzz` (libFuzzer com AddressSanitizer) em
-sete alvos: saída do `compact.exe` (`compact_output`), números com separador de milhar
-(`localized_number`), resposta da API de releases (`release_json`), pacote ZIP do auto-updater
-(`update_zip`), `compact-runner.toml` (`config_toml`), regras `[[folders]]` e exclusões
-(`path_rules`) e sanitização de texto da TUI (`printable_text`). As invariantes ficam em
-`src/fuzz_api.rs`, e as sementes versionadas em `fuzz/seeds/` também rodam no `cargo test`,
-servindo de regressão para cada falha encontrada. No Windows, os alvos instalam um hook de panic
-que encerra pelo `abort()` da CRT: assim o libFuzzer intercepta a falha e grava a entrada.
+<details>
+<summary><strong>Verify SHA-256 hash and GitHub build attestation</strong></summary>
 
 ```powershell
-# Pré-requisitos (uma vez): o nightly fixado em fuzz/rust-toolchain.toml e o cargo-fuzz
-rustup toolchain install nightly-2026-12-10 --profile minimal --component rustfmt
-cargo install cargo-fuzz --version 0.13.2 --locked
+# Compare with the .sha256 file attached to the release
+(Get-FileHash compact-runner-<version>-win64.zip -Algorithm SHA256).Hash
 
-# Todos os alvos por 60 s cada (localiza o runtime do ASan do MSVC; não exige elevação)
-.\scripts\fuzz.ps1
-.\scripts\fuzz.ps1 -Seconds 600 -Target compact_output
+# Verify GitHub Actions build provenance (requires GitHub CLI)
+gh attestation verify compact-runner-<version>-win64.zip -R Guilherme-Weber/compact-runner
 ```
 
-Uma falha grava a entrada em `fuzz/artifacts/<alvo>/`; copiada para `fuzz/seeds/<alvo>/`, ela
-passa a ser verificada pelo `cargo test`. O workflow `fuzz.yml` executa 5 minutos por alvo toda
-semana e sob demanda.
+</details>
 
-## Uso via CLI
+## Requirements
+
+- Windows 10 or 11 x64, NTFS volumes.
+- Administrator rights (the executable requests them; `--allow-non-admin` exists for tests).
+- `compact.exe`, included in Windows.
+
+## Usage
+
+On start, `compact-runner` checks for updates in the background and opens the start menu. Press `Enter` to compress every drive and folder in the configuration.
 
 ```powershell
-# Abrir menu inicial + auto-updater + TUI
-.\compact-runner.exe
-
-# Pular o menu inicial e compactar todas as pastas configuradas diretamente
-.\compact-runner.exe --run-all
-
-# Pular o menu inicial e descompactar todas as pastas listadas em `excludes`
-.\compact-runner.exe --uncompact-excluded
-
-# Simular (listar todas as pastas e comandos exatos sem modificar arquivos)
-.\compact-runner.exe --dry-run
-.\compact-runner.exe --uncompact-excluded --dry-run
-
-# Rodar apenas em discos específicos
-.\compact-runner.exe --drives C,D
-
-# Exportar o relatório final em texto ou JSON
-.\compact-runner.exe --run-all --export relatorio.txt
-.\compact-runner.exe --run-all --export relatorio.json
-
-# Modo texto linear (sem TUI — ideal para automação ou Agendador de Tarefas)
-.\compact-runner.exe --no-tui
-
-# Desativar verificação de atualização nesta execução
-.\compact-runner.exe --no-update
-
-# Forçar recompactação (/F) ou usar CompactOS para C:\Windows
-.\compact-runner.exe --force
-.\compact-runner.exe --compact-os
+.\compact-runner.exe                          # start menu + TUI
+.\compact-runner.exe --dry-run                # list folders and exact commands, change nothing
+.\compact-runner.exe --run-all                # skip the menu and compress everything
+.\compact-runner.exe --run-all --drives C,D   # only some drives
+.\compact-runner.exe --uncompact-excluded     # decompress the folders listed in excludes
+.\compact-runner.exe --run-all --no-tui --export report.json   # plain output for Task Scheduler
 ```
 
-## Atalhos na TUI (execução)
-
-Durante a execução, a caixa de log de cada disco é removida da tela assim que a compactação
-daquele disco termina; os discos restantes passam a ocupar o espaço liberado. O painel de status
-continua exibindo todos os discos, e ao final da execução todas as caixas voltam a ficar
-disponíveis para consulta (tecla `r`).
-
-| Tecla | Ação |
+| Option | Effect |
 | --- | --- |
-| `1`–`9` / `Tab` / `Shift+Tab` / `←` `→` | Trocar a caixa de disco focada |
-| `↑` / `↓` / `k` / `j` / `PgUp` / `PgDn` / `g` | Rolar o log da caixa focada (pausa follow e exibe contador `▾ N new`) |
-| `f` / `G` / `End` | Retomar follow automático no fim do log |
-| `z` | Zoom — maximiza/restaura a caixa focada em tela cheia |
-| `r` | Alternar entre as Caixas de Log e o Relatório Final |
-| `t` | Trocar tema de cores (`default`, `nord`, `gruvbox`, `dracula`, `mono`; respeita `NO_COLOR`) |
-| `m` | Ligar/desligar captura de mouse (clique foca caixa, rodinha rola; desligue para selecionar texto) |
-| `s` (após concluir) | Salvar relatório final em `compact-report-YYYYMMDD-HHMMSS.txt` |
-| `?` | Abrir/fechar popup de ajuda com todos os atalhos |
-| `Esc` | Fechar ajuda / sair do zoom / voltar do relatório (ou sair após concluir) |
-| `q` / `Ctrl+C` | Cancelar com segurança encerrando todos os `compact.exe` filhos via Job Object (`2x` força saída) |
+| `-c, --config <file>` | Configuration file (default: `compact-runner.toml` next to the `.exe`) |
+| `--init-config` | Write the default configuration and exit |
+| `-n, --dry-run` | Print the plan and the `compact.exe` commands without running them |
+| `-d, --drives C,D` | Run only these configured drives |
+| `--run-all` / `--uncompact-excluded` | Skip the menu: compress everything / decompress the excluded folders |
+| `--target-dir <dir>` + `--algorithm` | Compress only the first-level subfolders of one directory |
+| `-f, --force` | Pass `/F` to recompress already compressed files |
+| `--compact-os` | Use `compact /CompactOS:always` for `C:\Windows` |
+| `--no-tui` / `--no-update` | Plain line output / skip the update check |
+| `--export <file>` | Save the final report (`.json` for JSON, any other extension for text) |
+
+TUI keys: `1`-`9`/`Tab` focus a drive, `↑`/`↓` scroll its log, `z` zoom, `r` final report, `t` theme, `m` mouse, `?` help, `q` cancel safely (twice forces exit). The full list is in [docs/configuration.md](docs/configuration.md#tui-keys).
+
+## Configuration
+
+`compact-runner.toml` lives next to the executable and is created with safe defaults on first run. Each `[[drives]]` entry sets the algorithm and the exclusions for a drive; `[[folders]]` rules override the algorithm for one folder and its subfolders. Unknown keys are rejected, so a typo never silently empties an exclusion list.
+
+```toml
+[[drives]]
+letter = "C"
+algorithm = "XPRESS4K"
+excludes = ["Windows", "Program Files\\WindowsApps"]
+
+[[folders]]
+path = "C:\\SteamGames"
+algorithm = "LZX"
+```
+
+See [docs/configuration.md](docs/configuration.md) for every key, the exclusion rules, and how nested `[[folders]]` rules split a parent folder.
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/configuration.md](docs/configuration.md) | `compact-runner.toml` schema, defaults, exclusions, `[[folders]]` rules, start menu, and TUI keys |
+| [docs/architecture.md](docs/architecture.md) | Planning, per-drive runners, Job Object, TUI session, auto-updater, and the security model |
+| [docs/development.md](docs/development.md) | Build, tests, fuzzing, regression script, architecture lints, screenshots, and release flow |
+| [SECURITY.md](SECURITY.md) | Supported versions, scope, and private vulnerability reporting |
+| [CHANGELOG.md](CHANGELOG.md) | Release history |
+
+## Building from source
+
+The Rust toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
+
+```powershell
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+pwsh -File scripts/package.ps1     # compact-runner.exe + ZIP and .sha256 in dist\
+```
+
+Unit tests run in a regular terminal: the `requireAdministrator` manifest applies only to the binary (`[[bin]] test = false`).
+
+## License
+
+`compact-runner` is distributed under the [MIT License](LICENSE).

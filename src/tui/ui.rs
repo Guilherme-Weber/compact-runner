@@ -888,4 +888,116 @@ mod tests {
         let report_text = buffer_to_string(terminal.backend());
         assert!(report_text.contains("Relatório Final por Disco"));
     }
+
+    /// Documentation screenshot of the run screen (`scripts/screenshots.ps1`).
+    #[test]
+    #[ignore = "writes docs/images HTML (scripts/screenshots.ps1)"]
+    fn documentation_screenshot_run_screen() {
+        let folders = [
+            (
+                r"C:\Program Files\Steam",
+                "Steam",
+                412,
+                96,
+                ["Steam", "Blender", "Krita"],
+            ),
+            (
+                r"D:\Games\Open World",
+                "Open World",
+                1_870,
+                640,
+                ["Open World", "Racing", "Sim"],
+            ),
+            (
+                r"E:\Projects\datasets",
+                "datasets",
+                2_310,
+                1_480,
+                ["datasets", "models", "src"],
+            ),
+            (
+                r"F:\Archive\Photos 2019",
+                "Photos 2019",
+                905,
+                211,
+                ["Photos 2019", "Video", "Docs"],
+            ),
+        ];
+        let plans: Vec<DrivePlan> = folders
+            .iter()
+            .enumerate()
+            .map(|(i, (path, _, _, _, names))| {
+                let alg = if i == 0 {
+                    Algorithm::Xpress4k
+                } else {
+                    Algorithm::Lzx
+                };
+                let label = path[..2].to_owned();
+                let parent = PathBuf::from(*path).parent().unwrap().to_path_buf();
+                DrivePlan {
+                    label: label.clone(),
+                    root_path: PathBuf::from(format!("{label}\\")),
+                    mode: RunMode::Compress(alg),
+                    available: true,
+                    initial_space: None,
+                    tasks: names
+                        .iter()
+                        .map(|n| FolderTask {
+                            drive_label: label.clone(),
+                            path: parent.join(n),
+                            name: (*n).to_owned(),
+                            mode: CompactMode::StandardExe(alg),
+                            force: false,
+                            recursive: true,
+                        })
+                        .collect(),
+                    skipped_excluded: vec![],
+                    skipped_reparse: vec![],
+                    skipped_inaccessible: vec![],
+                    warnings: vec![],
+                }
+            })
+            .collect();
+        let mut app = AppState::new(&plans, true);
+        for (i, (path, name, total, visited, _)) in folders.into_iter().enumerate() {
+            let alg = if i == 0 { "XPRESS4K" } else { "LZX" };
+            app.apply_event(RunnerEvent::DriveStarted { drive_idx: i });
+            app.apply_event(RunnerEvent::FolderStarted {
+                drive_idx: i,
+                folder_name: name.to_owned(),
+                path: path.to_owned(),
+                command: format!(r#"(cd "{path}") compact /C /S /A /I /EXE:{alg}"#),
+            });
+            app.apply_event(RunnerEvent::FolderDirCount {
+                drive_idx: i,
+                dirs_total: total,
+                counting_done: true,
+            });
+            let sub = format!(r"{path}\data\");
+            let mut log = VecDeque::from([CompactLogLine {
+                text: format!(" Compressing files in {sub}"),
+                kind: CompactLogKind::DirHeader,
+            }]);
+            for n in 0..6_u64 {
+                let size = 3_145_728 + n * 524_288;
+                log.push_back(CompactLogLine {
+                    text: format!("asset_{n:02}.pak {size} : {} = 2,{n} to 1 [OK]", size / 2),
+                    kind: CompactLogKind::FileOk,
+                });
+            }
+            app.apply_event(RunnerEvent::FolderProgress {
+                drive_idx: i,
+                current_subdir: sub,
+                last_file: "asset_05.pak".to_owned(),
+                live_dirs_visited: visited,
+                live_files: visited * 37,
+                live_saved_bytes: visited * 9_437_184,
+                live_errors: 0,
+                log_lines: log,
+            });
+        }
+        let mut terminal = Terminal::new(TestBackend::new(150, 42)).unwrap();
+        terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
+        crate::tui::shots::write_shot("run", terminal.backend().buffer());
+    }
 }

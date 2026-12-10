@@ -488,4 +488,22 @@ mod tests {
         assert!(vis_start.starts_with(r"D:\Games"));
         assert_eq!(col_start, 3);
     }
+
+    /// Documentation screenshot of the start menu (`scripts/screenshots.ps1`).
+    #[test]
+    #[ignore = "writes docs/images HTML (scripts/screenshots.ps1)"]
+    fn documentation_screenshot_menu() {
+        let cfg = AppConfig::default();
+        let mut st = MenuState::new(
+            &cfg,
+            Some(Path::new(r"C:\Tools\compact-runner\compact-runner.toml")),
+            true,
+            true,
+        );
+        let mut terminal = Terminal::new(TestBackend::new(110, 32)).unwrap();
+        terminal
+            .draw(|f| render_menu(f, &mut st, TEST_THEME))
+            .unwrap();
+        crate::tui::shots::write_shot("menu", terminal.backend().buffer());
+    }
 }

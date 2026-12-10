@@ -1,0 +1,87 @@
+# Development
+
+The Rust toolchain is pinned in [rust-toolchain.toml](../rust-toolchain.toml); the fuzz toolchain (nightly) in [fuzz/rust-toolchain.toml](../fuzz/rust-toolchain.toml). The scripts in `scripts/` need PowerShell 7 (`pwsh`).
+
+## Checks before every commit
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo audit
+cargo audit -f fuzz/Cargo.lock
+```
+
+The same checks run in CI on every push and pull request (`ci.yml`), plus once a day so a new RustSec advisory shows up without a code change.
+
+- **Tests** cover planning (with a fake file system), the `compact.exe` output parser, the runner (real child processes, cancellation driven by events), report export, the updater (ZIP, digest, atomic swap with rollback), and TUI rendering through `ratatui`'s `TestBackend`. They run in a regular terminal: the `requireAdministrator` manifest applies only to the binary (`[[bin]] test = false`).
+- **`cargo audit`** fails on any advisory, including yanked and unmaintained crates (`[output] deny = ["warnings"]` in `.cargo/audit.toml`). There is no allowlist.
+
+## Architecture rules enforced by the compiler
+
+Rules that used to live in comments are checks now. When one of them fails, the error message says what to use instead.
+
+| Rule | Enforced by |
+| --- | --- |
+| `unsafe` only in the Win32 adapters (`platform`, `winhttp`) | `#![deny(unsafe_code)]` + `#[expect(unsafe_code, reason = ...)]` on those two modules |
+| Child processes only through the runner (Job Object) | `clippy.toml` `disallowed-methods`: `std::process::Command::new`, `tokio::process::Command::new` |
+| Terminal opened and restored only by `TerminalSession` | `ratatui::init`, `try_init`, `restore`, `try_restore` disallowed |
+| One panic hook, no `process::exit`, no `thread::sleep` | `std::panic::set_hook`, `take_hook`, `std::process::exit`, `std::thread::sleep` disallowed |
+| DLLs only from `System32` | `LoadLibraryW`, `LoadLibraryA`, `LoadLibraryExA` disallowed |
+
+Each authorized call site has an `#[expect(clippy::disallowed_methods, reason = ...)]`. `expect` (not `allow`) also fails when the call is removed and the exception becomes stale.
+
+## Fuzzing
+
+Every parser of external data is a `cargo-fuzz` target (libFuzzer with AddressSanitizer). The invariants live in `src/fuzz_api.rs`.
+
+| Target | Input |
+| --- | --- |
+| `compact_output` | `compact.exe` output lines |
+| `localized_number` | Numbers with thousands separators |
+| `release_json` | GitHub releases API response |
+| `update_zip` | Updater ZIP package |
+| `config_toml` | `compact-runner.toml` |
+| `path_rules` | `[[folders]]` rules and exclusions |
+| `printable_text` | Text sanitized for the TUI |
+
+```powershell
+# Once: the nightly pinned in fuzz/rust-toolchain.toml and cargo-fuzz
+rustup toolchain install nightly-2026-12-10 --profile minimal --component rustfmt
+cargo install cargo-fuzz --version 0.13.2 --locked
+
+# All targets for 60 s each (finds the MSVC ASan runtime; no elevation needed)
+.\scripts\fuzz.ps1
+.\scripts\fuzz.ps1 -Seconds 600 -Target compact_output
+```
+
+A crash writes the input to `fuzz/artifacts/<target>/`. Copied to `fuzz/seeds/<target>/`, it becomes a regression test: the seeds also run in `cargo test`. On Windows the targets install a panic hook that exits through the CRT `abort()`, so libFuzzer catches the failure and saves the input. `fuzz.yml` runs 5 minutes per target every week and on demand. To build the targets with plain `cargo check` inside `fuzz/`, set `RUSTFLAGS="--cfg fuzzing"`.
+
+## Regression against the last release
+
+`scripts/regression.ps1` builds the current tree and a published tag side by side (in a temporary worktree, without the UAC manifest) and compares, after normalizing paths and timestamps: exit codes, the dry run with the real configuration, `--init-config`, and a real LZX compression of test data with its JSON report. It needs no elevation and writes only to a temporary folder.
+
+```powershell
+pwsh -File scripts/regression.ps1                    # against the tag before HEAD
+pwsh -File scripts/regression.ps1 -Baseline v0.1.3
+```
+
+## Screenshots
+
+`docs/images/run.png` and `docs/images/menu.png` are generated from test fixtures, never from the local machine:
+
+```powershell
+pwsh -File scripts/screenshots.ps1
+```
+
+The ignored tests `documentation_screenshot_*` draw each screen into a `TestBackend` and write HTML (Cascadia Mono, default theme); the script opens it in headless Chrome or Edge at 2x DPI and saves the PNG.
+
+## Release
+
+1. Update `CHANGELOG.md` (move `[Não lançado]` to the new version) and bump `version` in `Cargo.toml`.
+2. `cargo update -w` and `cargo update -w --manifest-path fuzz/Cargo.toml` so both lock files carry the new version.
+3. `pwsh -File scripts/regression.ps1` against the previous tag; investigate any difference.
+4. `pwsh -File scripts/package.ps1` builds the portable `compact-runner.exe` (static CRT, `--remap-path-prefix`) and `dist\compact-runner-<version>-win64.zip` with its `.sha256` and release notes.
+5. Commit, then push a `v<version>` tag. `release.yml` runs CI, builds the package from a clean checkout, adds a build provenance attestation, and creates a draft release; publish it after checking the assets.
+
+Release tags are protected by a ruleset (no update or deletion), and `main` cannot be force pushed or deleted.

@@ -1,5 +1,7 @@
 pub mod menu;
 mod session;
+#[cfg(test)]
+mod shots;
 pub mod state;
 pub mod theme;
 pub mod ui;
