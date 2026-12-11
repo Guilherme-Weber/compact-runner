@@ -20,6 +20,8 @@ All notable changes to the project. The format is based on
 - Versioned `.githooks/pre-commit` (enable with `git config core.hooksPath .githooks`): rejects
   staged text files with control characters, the same check CI runs.
 - Test coverage summary in CI (`cargo llvm-cov`, written to the job summary; no fixed target).
+- `CONTRIBUTING.md`: setup, checks before a commit, rules for a change, commits and pull
+  requests.
 - Property tests (`proptest`) for path keys and folder rules, localized numbers, versions, text
   sanitizing, placeholders and the menu input window.
 
