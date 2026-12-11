@@ -20,6 +20,8 @@ All notable changes to the project. The format is based on
 - Versioned `.githooks/pre-commit` (enable with `git config core.hooksPath .githooks`): rejects
   staged text files with control characters, the same check CI runs.
 - Test coverage summary in CI (`cargo llvm-cov`, written to the job summary; no fixed target).
+- `main` accepts changes only through a pull request with green CI (repository ruleset); the
+  release steps in `docs/development.md` say so.
 - Architecture decision records in `docs/adr/` for the main choices already made (one worker per
   drive, Job Object, System32 path, strict configuration, `jiff`, translation keys).
 - Dependency cooldown: `cargo update` and `cargo add` skip versions published less than 7 days

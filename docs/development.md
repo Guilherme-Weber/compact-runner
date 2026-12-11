@@ -90,6 +90,6 @@ The ignored tests `documentation_screenshot_*` draw each screen into a `TestBack
 2. `cargo update -w` and `cargo update -w --manifest-path fuzz/Cargo.toml` so both lock files carry the new version.
 3. `pwsh -File scripts/regression.ps1` against the previous tag; investigate any difference.
 4. `pwsh -File scripts/package.ps1` builds the portable `compact-runner.exe` (static CRT, `--remap-path-prefix`) and `dist\compact-runner-<version>-win64.zip` with its `.sha256` and release notes.
-5. Commit, then push a `v<version>` tag. `release.yml` runs CI, builds the package from a clean checkout, adds a build provenance attestation, and creates a draft release; publish it after checking the assets.
+5. Commit on a branch and open a pull request; `main` accepts changes only through a pull request with the `check` job green. Merge it, then push a `v<version>` tag on the merged release commit. `release.yml` runs CI, builds the package from a clean checkout, adds a build provenance attestation, and creates a draft release; publish it after checking the assets.
 
-Release tags are protected by a ruleset (no update or deletion), and `main` cannot be force pushed or deleted.
+Release tags are protected by a ruleset (no update or deletion). `main` cannot be force pushed or deleted, and takes changes only through a pull request (merge commit) whose `check` job is green. Neither ruleset has bypass actors.

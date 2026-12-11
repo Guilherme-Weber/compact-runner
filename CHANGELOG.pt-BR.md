@@ -20,6 +20,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Hook `.githooks/pre-commit` versionado (ativar com `git config core.hooksPath .githooks`):
   recusa arquivos de texto preparados com caracteres de controle, a mesma checagem da CI.
 - Resumo de cobertura de testes na CI (`cargo llvm-cov`, no resumo do job; sem meta fixa).
+- A `main` só aceita mudanças por pull request com a CI verde (ruleset do repositório); os passos
+  de release em `docs/development.md` dizem isso.
 - Registros de decisões de arquitetura em `docs/adr/` (em inglês) para as principais escolhas já
   feitas (um worker por disco, Job Object, caminho do System32, configuração estrita, `jiff`,
   chaves de tradução).
