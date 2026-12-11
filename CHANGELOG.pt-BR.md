@@ -20,6 +20,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Hook `.githooks/pre-commit` versionado (ativar com `git config core.hooksPath .githooks`):
   recusa arquivos de texto preparados com caracteres de controle, a mesma checagem da CI.
 - Resumo de cobertura de testes na CI (`cargo llvm-cov`, no resumo do job; sem meta fixa).
+- `CONTRIBUTING.md` (em inglês): preparação, checagens antes do commit, regras de uma mudança,
+  commits e pull requests.
 - Testes de propriedade (`proptest`) para chaves de caminho e regras de pasta, números
   localizados, versões, limpeza de texto, marcadores e a janela do campo de pasta do menu.
 
