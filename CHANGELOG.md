@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - English (default) or Brazilian Portuguese interface: `language` key in `compact-runner.toml`

@@ -48,8 +48,8 @@ O `compact-runner` compacta discos inteiros com o `compact.exe` do próprio Wind
 - **Processos filhos contidos:** todo `compact.exe` entra num Job Object com kill-on-close, então cancelar (`q`, `Ctrl+C`, fechar o console) ou uma falha do programa encerra os filhos. Se um filho em execução não conseguir entrar no Job Object, a TUI e a saída `--no-tui` mostram um aviso.
 - **Processo elevado endurecido:** manifesto UAC `requireAdministrator`, `SetDefaultDllDirectories(SYSTEM32)`, `/DEPENDENTLOADFLAG:0x800`, CRT estático, `--remap-path-prefix` (sem caminhos locais no binário) e `compact.exe` iniciado pelo caminho absoluto do `System32`. O compilador nega código `unsafe` fora dos dois módulos adaptadores Win32.
 - **Atualizações verificadas:** o auto-updater baixa por HTTPS (WinHTTP, TLS nativo), confere o digest SHA-256 publicado pelo GitHub e o cabeçalho PE, substitui só o `compact-runner.exe` (nunca o seu `compact-runner.toml`) e desfaz a troca em caso de erro.
-- **Testado:** 89 testes de unidade, 7 alvos de `cargo-fuzz` para cada parser de dados externos (fuzzing semanal na CI), `cargo audit` diário que também falha em crates yanked ou sem manutenção, e um script de regressão que compara cada mudança com a última versão.
-- **Tamanho:** um único `compact-runner.exe` portátil de 3,07 MB (v0.1.5), sem dependências de runtime.
+- **Testado:** 115 testes (19 deles de propriedade, com `proptest`), 7 alvos de `cargo-fuzz` para cada parser de dados externos (fuzzing semanal na CI), `cargo audit` diário que também falha em crates yanked ou sem manutenção, e um script de regressão que compara cada mudança com a última versão.
+- **Tamanho:** um único `compact-runner.exe` portátil de 3,15 MB (v0.2.0), sem dependências de runtime.
 
 Detalhes em [docs/architecture.md](docs/architecture.md) e [docs/development.md](docs/development.md) (em inglês).
 

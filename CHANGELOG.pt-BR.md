@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.2.0] - 2026-12-11
+
 ### Adicionado
 
 - Interface em inglês (padrão) ou português do Brasil: chave `language` no `compact-runner.toml`
