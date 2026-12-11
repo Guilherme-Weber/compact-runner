@@ -19,6 +19,7 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Capturas `docs/images/*.pt-BR.png` para o `README.pt-BR.md`.
 - Hook `.githooks/pre-commit` versionado (ativar com `git config core.hooksPath .githooks`):
   recusa arquivos de texto preparados com caracteres de controle, a mesma checagem da CI.
+- Resumo de cobertura de testes na CI (`cargo llvm-cov`, no resumo do job; sem meta fixa).
 
 ### Alterado
 
