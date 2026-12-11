@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::Parser;
 
 use crate::config::{Algorithm, normalize_drive_letter};
+use crate::i18n::LanguageSetting;
 
 fn parse_drive_letter(raw: &str) -> std::result::Result<char, String> {
     normalize_drive_letter(raw).map_err(|e| e.to_string())
@@ -17,65 +18,69 @@ pub enum LaunchMode {
     DirectRun { use_plain: bool },
 }
 
-/// Utilitário paralelo por disco para executar `compact.exe` no Windows com TUI e relatório final.
+/// Runs `compact.exe` on Windows in parallel per drive, with a TUI and a final report.
 #[derive(Debug, Parser)]
 #[command(name = "compact-runner", version, about)]
 pub struct CliArgs {
-    /// Caminho para o arquivo de configuração TOML (padrão: `compact-runner.toml` na pasta do .exe).
+    /// Path of the TOML configuration file (default: `compact-runner.toml` next to the .exe).
     #[arg(short, long)]
     pub config: Option<PathBuf>,
 
-    /// Gera/recria o arquivo `compact-runner.toml` padrão na pasta do .exe (ou em --config) e sai.
+    /// Writes the default `compact-runner.toml` next to the .exe (or at --config) and exits.
     #[arg(long)]
     pub init_config: bool,
 
-    /// Filtra quais discos configurados executar (ex.: --drives C,D).
+    /// Runs only these configured drives (e.g. --drives C,D).
     #[arg(short, long, value_delimiter = ',', value_parser = parse_drive_letter)]
     pub drives: Option<Vec<char>>,
 
-    /// Pula o menu inicial e inicia diretamente a compactação de todas as pastas configuradas.
+    /// Skips the start menu and compresses every configured folder.
     #[arg(long)]
     pub run_all: bool,
 
-    /// Pula o menu inicial e descompacta (`compact /U /S /A /I /EXE`) as pastas listadas em `excludes`.
+    /// Skips the start menu and uncompresses (`compact /U /S /A /I /EXE`) the folders in `excludes`.
     #[arg(long)]
     pub uncompact_excluded: bool,
 
-    /// Apenas lista as pastas e comandos que seriam executados, sem compactar nada.
+    /// Only lists the folders and commands that would run; compresses nothing.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// Passa a flag /F para forçar recompactação de arquivos já compactados.
+    /// Passes /F to recompress files that are already compressed.
     #[arg(short, long)]
     pub force: bool,
 
-    /// Desativa a interface TUI e exibe saída linear no terminal.
+    /// Plain line output instead of the TUI.
     #[arg(long)]
     pub no_tui: bool,
 
-    /// Desativa a verificação automática de atualização ao abrir.
+    /// Skips the update check at start.
     #[arg(long)]
     pub no_update: bool,
 
-    /// Exporta o relatório final para arquivo (.json para JSON, outra extensão para texto).
+    /// Exports the final report (.json for JSON, any other extension for text).
     #[arg(long)]
     pub export: Option<PathBuf>,
 
-    /// Usa `compact /CompactOS:always` para a pasta C:\Windows.
+    /// Uses `compact /CompactOS:always` for C:\Windows.
     #[arg(long)]
     pub compact_os: bool,
 
-    /// Permite execução mesmo sem privilégios de Administrador (útil para testes).
+    /// Runs without administrator rights (for tests).
     #[arg(long)]
     pub allow_non_admin: bool,
 
-    /// Executa apenas nas subpastas de 1º nível de um diretório específico (modo de teste/alvo único).
+    /// Runs only on the first-level subfolders of one folder (single target / tests).
     #[arg(long)]
     pub target_dir: Option<PathBuf>,
 
-    /// Algoritmo usado em conjunto com --target-dir.
+    /// Algorithm used with --target-dir.
     #[arg(long, value_enum, default_value_t = Algorithm::Xpress4k)]
     pub algorithm: Algorithm,
+
+    /// Interface language (overrides `language` in the configuration).
+    #[arg(long, value_enum)]
+    pub language: Option<LanguageSetting>,
 }
 
 impl CliArgs {

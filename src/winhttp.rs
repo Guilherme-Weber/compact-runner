@@ -191,7 +191,10 @@ pub(crate) fn get_once(
             break;
         }
         if body.len().saturating_add(read as usize) > max_bytes {
-            return Err(format!("resposta excedeu limite de {max_bytes} bytes"));
+            return Err(crate::i18n::trf!(
+                "response exceeded the {0}-byte limit",
+                max_bytes
+            ));
         }
         body.extend_from_slice(&chunk[..read as usize]);
     }

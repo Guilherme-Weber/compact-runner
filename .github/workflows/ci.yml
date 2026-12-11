@@ -31,9 +31,24 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Testes
         run: cargo test --locked
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
-        with:
-          tool: cargo-audit@0.23.0
+      # Official release ZIP with a pinned SHA-256 (same hash as the taiki-e/install-action
+      # manifest). install-action stopped working on windows-2025: the image has no `unzip`.
+      - name: Install cargo-audit
+        shell: pwsh
+        env:
+          CARGO_AUDIT_VERSION: '0.23.0'
+          CARGO_AUDIT_SHA256: 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4'
+        run: |
+          $name = "cargo-audit-x86_64-pc-windows-msvc-v$env:CARGO_AUDIT_VERSION"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          $url = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$env:CARGO_AUDIT_VERSION/$name.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:CARGO_AUDIT_SHA256) { throw "cargo-audit SHA-256 mismatch: $hash" }
+          $dest = Join-Path $env:RUNNER_TEMP 'cargo-audit'
+          Expand-Archive -Path $zip -DestinationPath $dest
+          Join-Path $dest $name | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $dest $name 'cargo-audit.exe') --version
       - name: Pacote
         shell: pwsh
         run: ./scripts/package.ps1

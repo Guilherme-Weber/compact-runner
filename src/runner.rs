@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_incremental};
+use crate::i18n::{tr, trf};
 use crate::parser::{FolderParseAccumulator, ParsedLine};
 use crate::platform::{ChildJobObject, DiskSpaceSnapshot, query_disk_space, system_program_path};
 use crate::report::{
@@ -441,7 +442,7 @@ async fn run_single_folder(
                 compression_ratio: 1.0,
                 error_count: 1,
                 duration_secs: start.elapsed().as_secs_f64(),
-                status: FolderStatus::Failed(format!("Falha ao iniciar compact.exe: {err}")),
+                status: FolderStatus::Failed(trf!("Could not start compact.exe: {0}", err)),
             };
         }
     };
@@ -454,8 +455,10 @@ async fn run_single_folder(
     {
         let _ = tx.send(RunnerEvent::Warning {
             drive_idx,
-            message: format!(
-                "compact.exe (PID {pid}) fora do Job Object: não será encerrado se o compact-runner fechar ({err:#})"
+            message: trf!(
+                "compact.exe (PID {0}) outside the Job Object: it will not be ended if compact-runner closes ({1})",
+                pid,
+                format!("{err:#}")
             ),
         });
     }
@@ -653,10 +656,10 @@ where
             ProcessExit::Success => FolderStatus::Completed,
             ProcessExit::Code(_) if acc.summary_files.is_some() => FolderStatus::Completed,
             ProcessExit::Code(code) => {
-                FolderStatus::Failed(format!("compact.exe retornou código {code:?}"))
+                FolderStatus::Failed(trf!("compact.exe returned code {0}", format!("{code:?}")))
             }
             ProcessExit::WaitFailed => {
-                FolderStatus::Failed("Falha ao aguardar compact.exe".to_owned())
+                FolderStatus::Failed(tr("Could not wait for compact.exe").to_owned())
             }
         }
     };

@@ -4,6 +4,7 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 
 use crate::discovery::DrivePlan;
+use crate::i18n::{tr, trf};
 use crate::report::{
     DriveReport, FinalReport, FolderStatus, format_bytes, format_duration, printable,
 };
@@ -66,8 +67,8 @@ impl DriveUiState {
         let mut logs = VecDeque::with_capacity(64);
         if plan.available {
             logs.push_back(CompactLogLine {
-                text: format!(
-                    "Fila: {} pasta(s) [{}] | {} excluída(s), {} junction(s) ignorada(s).",
+                text: trf!(
+                    "Queue: {0} folder(s) [{1}] | {2} excluded, {3} junction(s) skipped.",
                     plan.tasks.len(),
                     plan.mode,
                     plan.skipped_excluded.len(),
@@ -76,12 +77,12 @@ impl DriveUiState {
                 kind: CompactLogKind::Info,
             });
             logs.extend(plan.warnings.iter().map(|warning| CompactLogLine {
-                text: format!("AVISO: {warning}"),
+                text: trf!("WARNING: {0}", warning),
                 kind: CompactLogKind::FileErr,
             }));
         } else {
             logs.push_back(CompactLogLine {
-                text: "Unidade indisponível ou não montada.".to_owned(),
+                text: tr("Drive unavailable or not mounted.").to_owned(),
                 kind: CompactLogKind::Info,
             });
         }
@@ -189,25 +190,28 @@ impl DriveUiState {
         }
     }
 
-    /// Formats live subdirectory progress for the active folder (e.g. `42/1280, faltam 1238`).
+    /// Formats live subdirectory progress for the active folder (e.g. `42/1280 · 1238 left`).
     pub fn subdir_progress_label(&self) -> Option<String> {
         self.current_folder.as_ref()?;
         if self.live_dirs_total == 0 {
             return self
                 .live_dirs_counting
-                .then(|| "contando subpastas...".to_owned());
+                .then(|| tr("counting subfolders...").to_owned());
         }
         if self.live_dirs_counting {
-            return Some(format!(
-                "{}/{}+ contando...",
-                self.live_dirs_visited, self.live_dirs_total
+            return Some(trf!(
+                "{0}/{1}+ counting...",
+                self.live_dirs_visited,
+                self.live_dirs_total
             ));
         }
         let visited = self.live_dirs_visited.min(self.live_dirs_total);
         let remaining = self.live_dirs_total.saturating_sub(visited);
-        Some(format!(
-            "{}/{} · faltam {remaining}",
-            visited, self.live_dirs_total
+        Some(trf!(
+            "{0}/{1} · {2} left",
+            visited,
+            self.live_dirs_total,
+            remaining
         ))
     }
 
@@ -512,7 +516,7 @@ impl AppState {
             RunnerEvent::Warning { drive_idx, message } => {
                 if let Some(d) = self.drives.get_mut(drive_idx) {
                     d.push_log(CompactLogLine {
-                        text: format!("aviso: {}", printable(&message)),
+                        text: trf!("warning: {0}", printable(&message)),
                         kind: CompactLogKind::FileErr,
                     });
                 }
@@ -539,11 +543,11 @@ impl AppState {
                     let (kind, text) = match &report.status {
                         FolderStatus::Completed => (
                             CompactLogKind::Summary,
-                            format!(
-                                "[OK] {} — {} salvos ({:.2}x, {} arqs, {})",
+                            trf!(
+                                "[OK] {0} — {1} saved ({2}x, {3} files, {4})",
                                 printable(&report.folder_name),
                                 format_bytes(report.saved_bytes),
-                                report.compression_ratio,
+                                format!("{:.2}", report.compression_ratio),
                                 report.files_compressed,
                                 format_duration(report.duration_secs),
                             ),
@@ -558,8 +562,8 @@ impl AppState {
                         ),
                         FolderStatus::Cancelled => (
                             CompactLogKind::Info,
-                            format!(
-                                "[STOP] {} — cancelado ({} salvos)",
+                            trf!(
+                                "[STOP] {0} — cancelled ({1} saved)",
                                 printable(&report.folder_name),
                                 format_bytes(report.saved_bytes),
                             ),
@@ -588,8 +592,8 @@ impl AppState {
                     d.live_errors = 0;
                     if report.available {
                         d.push_log(CompactLogLine {
-                            text: format!(
-                                "=== Concluído: {}/{} pastas | {} salvos | {} ===",
+                            text: trf!(
+                                "=== Done: {0}/{1} folders | {2} saved | {3} ===",
                                 report.folders_completed,
                                 report.folders_planned,
                                 format_bytes(report.saved_bytes),
@@ -720,7 +724,7 @@ mod tests {
         });
         assert_eq!(
             app.drives[0].subdir_progress_label().as_deref(),
-            Some("contando subpastas...")
+            Some("counting subfolders...")
         );
 
         app.apply_event(RunnerEvent::FolderDirCount {
@@ -740,7 +744,7 @@ mod tests {
         });
         assert_eq!(
             app.drives[0].subdir_progress_label().as_deref(),
-            Some("40/100 · faltam 60")
+            Some("40/100 · 60 left")
         );
         assert!((app.drives[0].progress_ratio() - 0.40).abs() < 0.01);
     }
@@ -842,7 +846,7 @@ mod tests {
             message: "fora do Job Object\x1b[2J".to_owned(),
         });
         let last = app.drives[1].logs.back().unwrap();
-        assert_eq!(last.text, "aviso: fora do Job Object?[2J");
+        assert_eq!(last.text, "warning: fora do Job Object?[2J");
         assert_eq!(last.kind, CompactLogKind::FileErr);
         assert!(
             app.drives[0]

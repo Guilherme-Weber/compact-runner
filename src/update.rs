@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use crate::config::validate_update_repo;
+use crate::i18n::{tr, trf};
 
 const EXE_NAME_IN_ZIP: &str = "compact-runner.exe";
 const OLD_SUFFIX: &str = ".compact-runner-old";
@@ -67,10 +68,10 @@ impl UpdateError {
 impl std::fmt::Display for UpdateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Network(msg) => write!(f, "rede: {msg}"),
-            Self::Release(msg) => write!(f, "release: {msg}"),
-            Self::Integrity(msg) => write!(f, "pacote rejeitado: {msg}"),
-            Self::Install(msg) => write!(f, "instalação: {msg}"),
+            Self::Network(msg) => f.write_str(&trf!("network: {0}", msg)),
+            Self::Release(msg) => f.write_str(&trf!("release: {0}", msg)),
+            Self::Integrity(msg) => f.write_str(&trf!("package rejected: {0}", msg)),
+            Self::Install(msg) => f.write_str(&trf!("install: {0}", msg)),
         }
     }
 }
@@ -149,7 +150,7 @@ pub fn spawn_apply(release: ReleaseInfo) -> oneshot::Receiver<Result<PendingRest
         .spawn(move || {
             let res = std::panic::catch_unwind(|| apply_update(&release)).unwrap_or_else(|_| {
                 Err(UpdateError::Install(
-                    "falha inesperada ao aplicar atualização".to_owned(),
+                    tr("unexpected failure while applying the update").to_owned(),
                 ))
             });
             let _ = tx.send(res);
@@ -172,22 +173,21 @@ where
     F: FnMut(&str, usize, Duration, bool) -> Result<Vec<u8>, String>,
 {
     let repo = repo.trim();
-    validate_update_repo(repo).map_err(|_| {
-        UpdateError::Release("repositório de atualização não configurado".to_owned())
-    })?;
+    validate_update_repo(repo)
+        .map_err(|_| UpdateError::Release(tr("update repository not configured").to_owned()))?;
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let body = fetch(&url, MAX_API_JSON, CHECK_TIMEOUT, true).map_err(UpdateError::Network)?;
     let json = std::str::from_utf8(&body)
-        .map_err(|_| UpdateError::Release("resposta inválida do GitHub (UTF-8)".to_owned()))?;
+        .map_err(|_| UpdateError::Release(tr("invalid response from GitHub (UTF-8)").to_owned()))?;
     parse_release_json(json, current).map_err(UpdateError::Release)
 }
 
 fn apply_update(release: &ReleaseInfo) -> Result<PendingRestart, UpdateError> {
     let exe = std::env::current_exe()
-        .map_err(|e| UpdateError::Install(format!("local do .exe desconhecido: {e}")))?;
+        .map_err(|e| UpdateError::Install(trf!("unknown .exe location: {0}", e)))?;
     let dir = exe
         .parent()
-        .ok_or_else(|| UpdateError::Install("diretório do .exe desconhecido".to_owned()))?;
+        .ok_or_else(|| UpdateError::Install(tr("unknown .exe folder").to_owned()))?;
 
     apply_update_with(release, dir, &exe, http_get)
 }
@@ -225,13 +225,14 @@ pub(crate) fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 
 pub(crate) fn parse_release_json(json: &str, current: &str) -> Result<Option<ReleaseInfo>, String> {
     let value: serde_json::Value = serde_json::from_str(json)
-        .map_err(|_| "não foi possível ler a resposta do GitHub".to_owned())?;
+        .map_err(|_| tr("could not read the GitHub response").to_owned())?;
     let tag = value["tag_name"]
         .as_str()
-        .ok_or_else(|| "release sem tag_name".to_owned())?;
-    let latest = parse_version(tag).ok_or_else(|| format!("versão inválida na release: {tag}"))?;
+        .ok_or_else(|| tr("release without tag_name").to_owned())?;
+    let latest =
+        parse_version(tag).ok_or_else(|| trf!("invalid version in the release: {0}", tag))?;
     let running =
-        parse_version(current).ok_or_else(|| format!("versão local inválida: {current}"))?;
+        parse_version(current).ok_or_else(|| trf!("invalid local version: {0}", current))?;
 
     if latest <= running {
         return Ok(None);
@@ -246,18 +247,18 @@ pub(crate) fn parse_release_json(json: &str, current: &str) -> Result<Option<Rel
                     .is_some_and(|n| n.to_ascii_lowercase().ends_with("-win64.zip"))
             })
         })
-        .ok_or_else(|| "release sem pacote *-win64.zip".to_owned())?;
+        .ok_or_else(|| tr("release without a *-win64.zip package").to_owned())?;
 
     let zip_url = asset["browser_download_url"]
         .as_str()
         .filter(|u| u.starts_with("https://"))
-        .ok_or_else(|| "asset sem URL HTTPS".to_owned())?;
+        .ok_or_else(|| tr("asset without an HTTPS URL").to_owned())?;
 
     let sha256 = asset["digest"]
         .as_str()
         .and_then(|d| d.strip_prefix("sha256:"))
         .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| "asset sem checksum sha256 publicado pelo GitHub".to_owned())?;
+        .ok_or_else(|| tr("asset without a sha256 checksum published by GitHub").to_owned())?;
 
     Ok(Some(ReleaseInfo {
         version: format!("{}.{}.{}", latest.0, latest.1, latest.2),
@@ -281,14 +282,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn verify_sha256(bytes: &[u8], release: &ReleaseInfo) -> Result<(), String> {
     if release.zip_size != 0 && bytes.len() as u64 != release.zip_size {
-        return Err(format!(
-            "download incompleto ({} de {} bytes)",
+        return Err(trf!(
+            "incomplete download ({0} of {1} bytes)",
             bytes.len(),
             release.zip_size
         ));
     }
     if sha256_hex(bytes) != release.sha256 {
-        return Err("checksum SHA-256 do pacote não confere com a release".to_owned());
+        return Err(tr("the package's SHA-256 checksum does not match the release").to_owned());
     }
     Ok(())
 }
@@ -296,18 +297,18 @@ fn verify_sha256(bytes: &[u8], release: &ReleaseInfo) -> Result<(), String> {
 pub(crate) fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
     let cursor = std::io::Cursor::new(zip_bytes);
     let mut archive = zip::ZipArchive::new(cursor)
-        .map_err(|_| "arquivo baixado não é um ZIP válido".to_owned())?;
+        .map_err(|_| tr("the downloaded file is not a valid ZIP").to_owned())?;
 
     for idx in 0..archive.len() {
         let mut entry = archive
             .by_index(idx)
-            .map_err(|e| format!("falha ao ler entrada do ZIP: {e}"))?;
+            .map_err(|e| trf!("could not read a ZIP entry: {0}", e))?;
         if entry.is_dir() {
             continue;
         }
         let name = entry
             .name()
-            .map_err(|e| format!("nome de entrada inválido no ZIP: {e}"))?
+            .map_err(|e| trf!("invalid entry name in the ZIP: {0}", e))?
             .into_owned();
         let file_name = name.rsplit(['/', '\\']).next().unwrap_or(&name);
         if file_name.eq_ignore_ascii_case(EXE_NAME_IN_ZIP) {
@@ -318,44 +319,49 @@ pub(crate) fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> 
             (&mut entry)
                 .take(MAX_EXE_BYTES as u64 + 1)
                 .read_to_end(&mut out)
-                .map_err(|e| format!("falha ao extrair executável: {e}"))?;
+                .map_err(|e| trf!("could not extract the executable: {0}", e))?;
             if out.len() > MAX_EXE_BYTES {
-                return Err("executável dentro do pacote excede o tamanho máximo".to_owned());
+                return Err(
+                    tr("the executable inside the package exceeds the maximum size").to_owned(),
+                );
             }
             if !out.starts_with(b"MZ") {
-                return Err("arquivo extraído não é um executável Windows válido (MZ)".to_owned());
+                return Err(
+                    tr("the extracted file is not a valid Windows executable (MZ)").to_owned(),
+                );
             }
             return Ok(out);
         }
     }
 
-    Err(format!(
-        "{EXE_NAME_IN_ZIP} não encontrado dentro do pacote da release"
+    Err(trf!(
+        "{0} not found inside the release package",
+        EXE_NAME_IN_ZIP
     ))
 }
 
 fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
     let file_name = target_exe
         .file_name()
-        .ok_or_else(|| "nome do executável inválido".to_owned())?
+        .ok_or_else(|| tr("invalid executable name").to_owned())?
         .to_string_lossy();
     let staged = dir.join(format!("{file_name}.new"));
     let old = dir.join(format!("{file_name}{OLD_SUFFIX}"));
 
     std::fs::write(&staged, new_bytes)
-        .map_err(|e| format!("falha ao gravar {}: {e}", staged.display()))?;
+        .map_err(|e| trf!("could not write {0}: {1}", staged.display(), e))?;
 
     let _ = std::fs::remove_file(&old);
     if let Err(err) = std::fs::rename(target_exe, &old) {
         let _ = std::fs::remove_file(&staged);
-        return Err(format!("falha ao mover executável atual: {err}"));
+        return Err(trf!("could not move the current executable: {0}", err));
     }
 
     if let Err(err) = std::fs::rename(&staged, target_exe) {
         // Rollback para nunca deixar o usuário sem o .exe
         let _ = std::fs::rename(&old, target_exe);
         let _ = std::fs::remove_file(&staged);
-        return Err(format!("falha ao ativar novo executável: {err}"));
+        return Err(trf!("could not activate the new executable: {0}", err));
     }
 
     let _ = std::fs::remove_file(&old);
@@ -368,10 +374,10 @@ fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<()
 pub(crate) fn split_https_url(url: &str) -> Result<(&str, &str), String> {
     let rest = url
         .strip_prefix("https://")
-        .ok_or_else(|| format!("URL não é HTTPS: {url}"))?;
+        .ok_or_else(|| trf!("URL is not HTTPS: {0}", url))?;
     let (host, path) = rest.find('/').map_or((rest, "/"), |i| rest.split_at(i));
     if host.is_empty() || host.contains(['@', ':']) {
-        return Err(format!("host inválido em {url}"));
+        return Err(trf!("invalid host in {0}", url));
     }
     Ok((host, path))
 }
@@ -400,12 +406,12 @@ where
             300..=399 => {
                 current = resp
                     .location
-                    .ok_or_else(|| "redirecionamento sem cabeçalho Location".to_owned())?;
+                    .ok_or_else(|| tr("redirect without a Location header").to_owned())?;
             }
             code => return Err(format!("HTTP {code}")),
         }
     }
-    Err("muitos redirecionamentos HTTP".to_owned())
+    Err(tr("too many HTTP redirects").to_owned())
 }
 
 #[cfg(windows)]
@@ -431,7 +437,7 @@ fn http_get(
     _timeout: Duration,
     _github_api_headers: bool,
 ) -> Result<Vec<u8>, String> {
-    Err("auto-updater disponível apenas no Windows".to_owned())
+    Err(tr("the auto-updater is only available on Windows").to_owned())
 }
 
 #[cfg(test)]
@@ -470,7 +476,7 @@ mod tests {
         assert!(!bad.is_offline());
         assert_eq!(
             bad.to_string(),
-            "pacote rejeitado: checksum SHA-256 não confere"
+            "package rejected: checksum SHA-256 não confere"
         );
         assert!(!UpdateError::Install("x".to_owned()).is_offline());
         // Repositório vazio cai como release indisponível, sem tocar a rede.
@@ -615,7 +621,7 @@ mod tests {
             })
         })
         .unwrap_err();
-        assert!(too_many.contains("redirecionamentos"));
+        assert!(too_many.contains("redirects"));
 
         let http_err = follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
             Ok(HttpResponse {

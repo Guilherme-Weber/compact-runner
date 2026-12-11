@@ -7,6 +7,7 @@
 | Module | Role |
 | --- | --- |
 | `cli` | Command-line options (`clap`) |
+| `i18n` | Interface language: English text marked with `tr`/`trf!` is the key into the pt-BR table; set once at start from `--language` or `language` |
 | `config` | `compact-runner.toml` schema, defaults, and validation (`deny_unknown_fields`) |
 | `discovery` | Builds one `DrivePlan` per drive: first-level folders, nested exclusions, `[[folders]]` splits, junctions, warnings. File system access goes through a trait, so planning is tested without touching disks |
 | `runner` | One async worker per drive; spawns `compact.exe`, counts subfolders for the progress bar, streams `RunnerEvent`s, builds the `FinalReport` |
@@ -22,11 +23,11 @@
 
 ## Run flow
 
-1. `run()` parses the CLI, loads or creates the configuration, and checks elevation.
+1. `run()` parses the CLI, sets the interface language, loads or creates the configuration, and checks elevation.
 2. Unless `--no-update` or `auto_update = false`, the update check starts on a background thread with a 5 s timeout. A network failure never blocks the program.
 3. The start menu (or `--run-all`, `--uncompact-excluded`, `--dry-run`) picks the mode, and `discovery::plan_run` builds the plans.
 4. `runner` starts one worker per drive. Each worker runs its folders in order, one `compact.exe` at a time, so drives run in parallel and a single disk never has two compressions competing for it.
-5. For every folder, a background count of subfolders feeds the `96/412 · faltam 316` progress, while `compact.exe` output is parsed line by line. Lines are flushed to the UI in bounded batches per tick, so a folder with millions of files cannot flood the channel.
+5. For every folder, a background count of subfolders feeds the `96/412 · 316 left` progress, while `compact.exe` output is parsed line by line. Lines are flushed to the UI in bounded batches per tick, so a folder with millions of files cannot flood the channel.
 6. Free space is read before and after each drive (`GetDiskFreeSpaceExW`). The final report shows both the savings reported by `compact.exe` and the measured change in free space.
 
 ## Child processes and cancellation

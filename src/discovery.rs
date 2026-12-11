@@ -19,6 +19,7 @@ use crate::config::{
     Algorithm, AppConfig, DriveConfig, FolderRule, drive_letter_from_path, drive_root,
     normalize_path_key, path_is_within,
 };
+use crate::i18n::{tr, trf};
 use crate::platform::{DiskSpaceSnapshot, query_disk_space};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,7 +331,7 @@ impl FsView for MemFs {
             Some(MemNode::File { reparse }) => Ok((false, *reparse)),
             #[cfg(test)]
             Some(MemNode::StatErr(err)) => Err(err.clone()),
-            None => Err("caminho não encontrado".to_owned()),
+            None => Err(tr("path not found").to_owned()),
         }
     }
 
@@ -345,10 +346,10 @@ impl FsView for MemFs {
                 Ok(self.children.get(&key).cloned().unwrap_or_default())
             }
             #[cfg(test)]
-            Some(MemNode::File { .. }) => Err("não é um diretório".to_owned()),
+            Some(MemNode::File { .. }) => Err(tr("not a directory").to_owned()),
             #[cfg(test)]
             Some(MemNode::StatErr(err)) => Err(err.clone()),
-            None => Err("diretório não encontrado".to_owned()),
+            None => Err(tr("directory not found").to_owned()),
         }
     }
 
@@ -480,8 +481,11 @@ pub(crate) fn plan_run_with_fs(
         } => {
             if !fs.is_dir(path) {
                 bail!(
-                    "O diretório informado em --target-dir não existe: {}",
-                    path.display()
+                    "{}",
+                    trf!(
+                        "The folder given in --target-dir does not exist: {0}",
+                        path.display()
+                    )
                 );
             }
             Ok(vec![discover_target_dir_plan(
@@ -549,12 +553,15 @@ fn plan_all(
         && let Some(allowed) = filter_drives
     {
         bail!(
-            "Nenhum dos discos solicitados ({}) está configurado em [[drives]] ou [[folders]].",
-            allowed
-                .iter()
-                .map(|c| format!("{c}:"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "{}",
+            trf!(
+                "None of the requested drives ({0}) is configured in [[drives]] or [[folders]].",
+                allowed
+                    .iter()
+                    .map(|c| format!("{c}:"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         );
     }
 
@@ -674,7 +681,7 @@ fn plan_standalone_folders_for_drive(
             ctx.tasks.push(FolderTask {
                 drive_label: label.clone(),
                 path: rule_path.clone(),
-                name: format!("{rel_display} (arquivos da pasta)"),
+                name: trf!("{0} (files in the folder)", rel_display),
                 mode: CompactMode::StandardExe(alg),
                 force,
                 recursive: false,
@@ -913,7 +920,7 @@ fn discover_single_folder_plan(
 ) -> DrivePlan {
     let available = fs.is_dir(folder);
     let drive_label = drive_letter_from_path(folder)
-        .map_or_else(|| "Pasta".to_owned(), |letter| format!("{letter}:"));
+        .map_or_else(|| tr("Folder").to_owned(), |letter| format!("{letter}:"));
     let name = folder
         .file_name()
         .and_then(|n| n.to_str())
@@ -1086,13 +1093,13 @@ fn discover_directory_plan(
 
 fn unmatched_rule_warning(rule: &RelRule, root_path: &Path, fs: &impl FsView) -> String {
     if fs.is_dir(&root_path.join(&rule.rel)) {
-        format!(
-            "Regra [[folders]] ignorada: {} fica em pasta excluída, junction ou pasta inacessível.",
+        trf!(
+            "[[folders]] rule skipped: {0} is inside an excluded folder, a junction or an inaccessible folder.",
             rule.shown
         )
     } else {
-        format!(
-            "Regra [[folders]] ignorada: {} não existe (ou não é uma pasta).",
+        trf!(
+            "[[folders]] rule skipped: {0} does not exist (or is not a folder).",
             rule.shown
         )
     }
@@ -1173,7 +1180,7 @@ fn collect_level(
             ctx.tasks.push(FolderTask {
                 drive_label: ctx.label.to_owned(),
                 path: path.clone(),
-                name: format!("{rel_display} (arquivos da pasta)"),
+                name: trf!("{0} (files in the folder)", rel_display),
                 mode: CompactMode::StandardExe(entry_algorithm),
                 force: ctx.force,
                 recursive: false,
@@ -1413,9 +1420,9 @@ mod tests {
             summarize(&plan),
             vec![
                 ("Programs".to_owned(), lzx, true),
-                ("SteamGames (arquivos da pasta)".to_owned(), lzx, false),
+                ("SteamGames (files in the folder)".to_owned(), lzx, false),
                 (
-                    r"SteamGames\Jogo (arquivos da pasta)".to_owned(),
+                    r"SteamGames\Jogo (files in the folder)".to_owned(),
                     lzx,
                     false
                 ),
@@ -1456,9 +1463,11 @@ mod tests {
         let names: Vec<&str> = plan.tasks.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, vec!["Games"]);
         assert_eq!(plan.warnings.len(), 2, "{:?}", plan.warnings);
-        assert!(plan.warnings[0].contains("NaoExiste") && plan.warnings[0].contains("não existe"));
         assert!(
-            plan.warnings[1].contains(r"Windows\Temp") && plan.warnings[1].contains("excluída")
+            plan.warnings[0].contains("NaoExiste") && plan.warnings[0].contains("does not exist")
+        );
+        assert!(
+            plan.warnings[1].contains(r"Windows\Temp") && plan.warnings[1].contains("excluded")
         );
     }
 
@@ -1501,7 +1510,7 @@ mod tests {
             summarize(&plans[0]),
             vec![
                 (
-                    "Programs (arquivos da pasta)".to_owned(),
+                    "Programs (files in the folder)".to_owned(),
                     CompactMode::StandardExe(Algorithm::Lzx),
                     false
                 ),
@@ -1766,7 +1775,7 @@ mod tests {
         let task = FolderTask {
             drive_label: "C:".to_owned(),
             path: PathBuf::from(r"C:\SteamGames"),
-            name: "SteamGames (arquivos da pasta)".to_owned(),
+            name: "SteamGames (files in the folder)".to_owned(),
             mode: CompactMode::StandardExe(Algorithm::Lzx),
             force: true,
             recursive: false,

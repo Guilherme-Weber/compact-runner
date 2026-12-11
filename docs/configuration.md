@@ -14,6 +14,7 @@ The file is checked before anything runs:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `language` | `"auto"` | Interface language: `auto` follows the Windows display language (Portuguese gives `pt-BR`, anything else `en-US`); `"en-US"` or `"pt-BR"` fixes it. `--language` overrides it for one run |
 | `auto_update` | `true` | Check the latest GitHub Release on start (background thread, 5 s timeout) |
 | `update_repo` | `"Guilherme-Weber/compact-runner"` | Repository used by the auto-updater |
 | `default_single_folder_algorithm` | `"LZX"` | Algorithm for a folder chosen in the menu when its drive has no `[[drives]]` entry |

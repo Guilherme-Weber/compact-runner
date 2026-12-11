@@ -16,16 +16,16 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/run.png" alt="Tela de execução do compact-runner: uma caixa de log ao vivo por disco (C: XPRESS4K; D:, E:, F: LZX) e o painel de status com progresso e espaço economizado por disco" width="100%" />
+  <img src="docs/images/run.pt-BR.png" alt="Tela de execução do compact-runner: uma caixa de log ao vivo por disco (C: XPRESS4K; D:, E:, F: LZX) e o painel de status com progresso e espaço economizado por disco" width="100%" />
 </p>
 
-O `compact-runner` compacta discos inteiros com o `compact.exe` do próprio Windows (WOF: XPRESS4K, XPRESS8K, XPRESS16K, LZX) sem tocar nas pastas que o Windows precisa manter descompactadas. Mantém um `compact.exe` por disco em paralelo, mostra uma caixa de log ao vivo para cada disco e termina com um relatório do espaço economizado, exportável em texto ou JSON. A interface é em português do Brasil.
+O `compact-runner` compacta discos inteiros com o `compact.exe` do próprio Windows (WOF: XPRESS4K, XPRESS8K, XPRESS16K, LZX) sem tocar nas pastas que o Windows precisa manter descompactadas. Mantém um `compact.exe` por disco em paralelo, mostra uma caixa de log ao vivo para cada disco e termina com um relatório do espaço economizado, exportável em texto ou JSON. A interface é em inglês ou em português do Brasil (segue o idioma de exibição do Windows; `language` na configuração ou `--language` escolhe um).
 
 <details>
 <summary><strong>Captura do menu inicial</strong></summary>
 
 <p>O menu inicial mostra a configuração carregada e a verificação de atualização e oferece: compactar tudo, compactar uma pasta (colando o caminho; <code>Tab</code> troca o algoritmo), descompactar as pastas excluídas ou sair.</p>
-<p><img src="docs/images/menu.png" alt="Menu inicial do compact-runner" width="100%" /></p>
+<p><img src="docs/images/menu.pt-BR.png" alt="Menu inicial do compact-runner" width="100%" /></p>
 
 </details>
 
@@ -106,6 +106,7 @@ Ao abrir, o `compact-runner` verifica atualizações em segundo plano e mostra o
 | `--compact-os` | Usa `compact /CompactOS:always` para `C:\Windows` |
 | `--no-tui` / `--no-update` | Saída linear / sem verificação de atualização |
 | `--export <arquivo>` | Salva o relatório final (`.json` para JSON, outra extensão para texto) |
+| `--language auto\|en-US\|pt-BR` | Idioma da interface nesta execução (vale mais que `language` na configuração) |
 
 Teclas na TUI: `1`-`9`/`Tab` focam um disco, `↑`/`↓` rolam o log, `z` zoom, `r` relatório final, `t` tema, `m` mouse, `?` ajuda, `q` cancela com segurança (duas vezes força a saída). A lista completa está em [docs/configuration.md](docs/configuration.md#tui-keys).
 
@@ -114,6 +115,8 @@ Teclas na TUI: `1`-`9`/`Tab` focam um disco, `↑`/`↓` rolam o log, `z` zoom, 
 O `compact-runner.toml` fica ao lado do executável e é criado com padrões seguros na primeira execução. Cada entrada `[[drives]]` define o algoritmo e as exclusões de um disco; as regras `[[folders]]` trocam o algoritmo de uma pasta e de suas subpastas. Chaves desconhecidas são rejeitadas, então um erro de digitação nunca esvazia uma lista de exclusões em silêncio.
 
 ```toml
+language = "pt-BR"   # ou "auto" (idioma do Windows) / "en-US"
+
 [[drives]]
 letter = "C"
 algorithm = "XPRESS4K"

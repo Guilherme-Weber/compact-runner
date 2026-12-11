@@ -6,10 +6,13 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
+use crate::i18n::{tr, trf};
+
 #[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, HGLOBAL},
+        Globalization::GetUserDefaultUILanguage,
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
@@ -120,13 +123,27 @@ pub fn system_program_path(file_name: &str) -> std::io::Result<PathBuf> {
     let dir = buf
         .get(..len)
         .filter(|_| len < buf.len())
-        .ok_or_else(|| std::io::Error::other("caminho do diretório do sistema excede MAX_PATH"))?;
+        .ok_or_else(|| std::io::Error::other(tr("the system folder path exceeds MAX_PATH")))?;
     Ok(PathBuf::from(std::ffi::OsString::from_wide(dir)).join(file_name))
 }
 
 #[cfg(not(windows))]
 pub fn system_program_path(file_name: &str) -> std::io::Result<PathBuf> {
     Ok(PathBuf::from(file_name))
+}
+
+/// True when the Windows display language (`GetUserDefaultUILanguage`) is Portuguese.
+#[cfg(windows)]
+pub fn windows_ui_is_portuguese() -> bool {
+    const LANG_PORTUGUESE: u16 = 0x16;
+    // SAFETY: takes no arguments and only returns the user's UI language ID.
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    lang_id & 0x3ff == LANG_PORTUGUESE
+}
+
+#[cfg(not(windows))]
+pub fn windows_ui_is_portuguese() -> bool {
+    false
 }
 
 /// Installs a Windows console control handler so Ctrl+Break or closing the window triggers
@@ -286,8 +303,8 @@ impl ChildJobObject {
     pub fn new() -> Result<Self> {
         // SAFETY: Creates an anonymous Job Object and configures KILL_ON_JOB_CLOSE using valid pointer/size.
         unsafe {
-            let handle =
-                CreateJobObjectW(None, None).context("Falha ao criar Windows Job Object")?;
+            let handle = CreateJobObjectW(None, None)
+                .context(tr("Could not create the Windows Job Object"))?;
 
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -299,7 +316,7 @@ impl ChildJobObject {
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             ) {
                 let _ = CloseHandle(handle);
-                return Err(err).context("Falha ao configurar KILL_ON_JOB_CLOSE no Job Object");
+                return Err(err).context(tr("Could not set KILL_ON_JOB_CLOSE on the Job Object"));
             }
 
             Ok(Self { handle })
@@ -310,12 +327,12 @@ impl ChildJobObject {
         // SAFETY: Opens child handle with minimal rights, assigns to valid job handle, and closes process handle.
         unsafe {
             let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)
-                .with_context(|| format!("Falha ao abrir processo filho PID {pid}"))?;
+                .with_context(|| trf!("Could not open child process PID {0}", pid))?;
 
             let assign_res = AssignProcessToJobObject(self.handle, proc_handle);
             let _ = CloseHandle(proc_handle);
             assign_res
-                .with_context(|| format!("Falha ao associar PID {pid} ao Windows Job Object"))?;
+                .with_context(|| trf!("Could not assign PID {0} to the Windows Job Object", pid))?;
             Ok(())
         }
     }

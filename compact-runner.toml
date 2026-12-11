@@ -1,20 +1,22 @@
-# Configuração do compact-runner (mantida na pasta do executável).
-# Por padrão, o programa compacta todas as pastas listadas abaixo usando a opção
-# definida para cada disco/pasta (1 processo compact.exe ativo por disco em paralelo).
+# compact-runner configuration (kept next to the executable).
+# By default the program compresses every folder listed below with the algorithm set for
+# each drive/folder (one compact.exe process per drive, drives in parallel).
 #
-# Exclusões suportam tanto nomes de 1º nível ("Windows") quanto caminhos aninhados
-# relativos ao disco ("Program Files\\Windows Defender"): quando uma pasta contém
-# subpastas excluídas, o compact-runner expande automaticamente e compacta apenas
-# as subpastas não excluídas.
+# Exclusions accept first-level names ("Windows") and nested paths relative to the drive
+# ("Program Files\\Windows Defender"): when a folder contains excluded subfolders,
+# compact-runner expands it and compresses only the subfolders that are not excluded.
 
-# Auto-updater: verifica novas releases no GitHub logo ao abrir
+# Interface language: "auto" (follows the Windows display language), "en-US" or "pt-BR".
+language = "auto"
+
+# Auto-updater: checks GitHub for a new release at start
 auto_update = true
 update_repo = "Guilherme-Weber/compact-runner"
 
-# Algoritmo padrão ao compactar uma pasta avulsa cujo disco não está em [[drives]]
+# Algorithm for a single folder whose drive is not in [[drives]]
 default_single_folder_algorithm = "LZX"
 
-# Pastas de sistema ignoradas por padrão em todos os discos (case-insensitive)
+# System folders skipped on every drive (case-insensitive)
 global_excludes = [
     "$Recycle.Bin",
     "System Volume Information",
@@ -23,26 +25,26 @@ global_excludes = [
     "MSOCache",
 ]
 
-# Ignora symlinks e NTFS junctions (ex.: C:\Documents and Settings -> C:\Users)
+# Skips symlinks and NTFS junctions (e.g. C:\Documents and Settings -> C:\Users)
 skip_reparse_points = true
 
-# Mantido false pois C:\Windows está excluído abaixo para máxima suavidade do SO
+# Kept false because C:\Windows is excluded below, so the OS stays as responsive as possible
 use_compact_os_for_windows = false
 
 [[drives]]
 letter = "C"
 algorithm = "XPRESS4K"
 excludes = [
-    # Modding, Programs e SteamGames NÃO ficam aqui: são compactadas em LZX pelas
-    # regras [[folders]] no fim do arquivo (o resto do C: segue em XPRESS4K).
+    # Modding, Programs and SteamGames are NOT here: the [[folders]] rules at the end of
+    # the file compress them with LZX (the rest of C: uses XPRESS4K).
 
-    # Pastas do Windows e temporários na raiz de C:
+    # Windows and temporary folders at the root of C:
     "Windows",
     "PerfLogs",
     "OneDriveTemp",
     "TEMP",
 
-    # Pastas do Windows dentro de C:\Program Files
+    # Windows folders inside C:\Program Files
     "Program Files\\WindowsApps",
     "Program Files\\ModifiableWindowsApps",
     "Program Files\\Windows Defender",
@@ -58,7 +60,7 @@ excludes = [
     "Program Files\\Microsoft GameInput",
     "Program Files\\Common Files\\System",
 
-    # Pastas do Windows dentro de C:\Program Files (x86)
+    # Windows folders inside C:\Program Files (x86)
     "Program Files (x86)\\Windows Defender",
     "Program Files (x86)\\WindowsPowerShell",
     "Program Files (x86)\\Windows Mail",
@@ -69,7 +71,7 @@ excludes = [
     "Program Files (x86)\\Internet Explorer",
     "Program Files (x86)\\Common Files\\System",
 
-    # Pastas do Windows dentro de C:\ProgramData
+    # Windows folders inside C:\ProgramData
     "ProgramData\\Microsoft",
     "ProgramData\\Package Cache",
     "ProgramData\\Packages",
@@ -84,7 +86,7 @@ excludes = [
 letter = "D"
 algorithm = "LZX"
 excludes = [
-    # Apps/pacotes UWP gerenciados pelo Windows Store
+    # UWP apps/packages managed by the Microsoft Store
     "WindowsApps",
     "Program Files\\ModifiableWindowsApps",
 ]
@@ -99,9 +101,9 @@ letter = "F"
 algorithm = "LZX"
 excludes = []
 
-# Regras específicas por pasta: trocam o algoritmo do disco para a pasta indicada e todas as
-# subpastas dela (entre regras aninhadas, a mais específica vence). Pastas em `excludes`
-# continuam excluídas; uma regra que não puder ser aplicada gera aviso no log do disco.
+# Per-folder rules: replace the drive's algorithm for the folder and all its subfolders
+# (between nested rules, the most specific wins). Folders in `excludes` stay excluded; a rule
+# that cannot be applied becomes a warning in the drive's log.
 [[folders]]
 path = "C:\\Modding"
 algorithm = "LZX"

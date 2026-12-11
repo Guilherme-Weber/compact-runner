@@ -6,6 +6,21 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Interface em inglês (padrão) ou português do Brasil: chave `language` no `compact-runner.toml`
+  (`"auto"`, `"en-US"`, `"pt-BR"`) e opção `--language`. Em `auto` segue o idioma de exibição do
+  Windows (português → pt-BR, qualquer outro → inglês). Vale para menu, TUI, saída `--no-tui`,
+  dry-run, relatório em texto e mensagens de erro.
+- Testes que falham quando um texto marcado fica sem tradução pt-BR, quando uma tradução deixa de
+  ser usada ou quando os marcadores `{0}` diferem entre os idiomas.
+- Capturas `docs/images/*.pt-BR.png` para o `README.pt-BR.md`.
+
+### Alterado
+
+- Comentários do `compact-runner.toml` padrão e ajuda da linha de comando (`--help`) em inglês.
+- Uma configuração com `language` não é lida por versões até a 0.1.5 (chave desconhecida).
+
 ## [0.1.5] - 2026-12-10
 
 ### Adicionado
