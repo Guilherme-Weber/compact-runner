@@ -82,7 +82,7 @@ The ignored tests `documentation_screenshot_*` draw each screen into a `TestBack
 
 ## Release
 
-1. Update `CHANGELOG.md` (move `[Não lançado]` to the new version) and bump `version` in `Cargo.toml`.
+1. Update `CHANGELOG.md` and `CHANGELOG.pt-BR.md` (move `[Unreleased]` / `[Não lançado]` to the new version; `package.ps1 -RequireNotes` fails if either lacks the section) and bump `version` in `Cargo.toml`.
 2. `cargo update -w` and `cargo update -w --manifest-path fuzz/Cargo.toml` so both lock files carry the new version.
 3. `pwsh -File scripts/regression.ps1` against the previous tag; investigate any difference.
 4. `pwsh -File scripts/package.ps1` builds the portable `compact-runner.exe` (static CRT, `--remap-path-prefix`) and `dist\compact-runner-<version>-win64.zip` with its `.sha256` and release notes.

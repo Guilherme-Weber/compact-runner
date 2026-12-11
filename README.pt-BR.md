@@ -56,7 +56,7 @@ Detalhes em [docs/architecture.md](docs/architecture.md) e [docs/development.md]
 ## Instalação
 
 1. Baixe `compact-runner-<versão>-win64.zip` da [última versão](https://github.com/Guilherme-Weber/compact-runner/releases/latest).
-2. Extraia numa pasta permanente (por exemplo `C:\Tools\compact-runner`). O ZIP traz o `compact-runner.exe`, o `compact-runner.toml` padrão, a licença, os READMEs (inglês e português), o changelog e a política de segurança.
+2. Extraia numa pasta permanente (por exemplo `C:\Tools\compact-runner`). O ZIP traz o `compact-runner.exe`, o `compact-runner.toml` padrão, a licença, os READMEs e changelogs (inglês e português) e a política de segurança.
 3. Revise o `compact-runner.toml` e execute o `compact-runner.exe`. O Windows pede permissão de administrador.
 
 > [!NOTE]
@@ -137,7 +137,7 @@ Todas as chaves, as regras de exclusão e como regras `[[folders]]` aninhadas di
 | [docs/architecture.md](docs/architecture.md) | Planejamento, execução por disco, Job Object, sessão da TUI, auto-updater e modelo de segurança |
 | [docs/development.md](docs/development.md) | Compilação, testes, fuzzing, script de regressão, regras de arquitetura, capturas e fluxo de release |
 | [SECURITY.md](SECURITY.md) | Versões suportadas, escopo e reporte privado de vulnerabilidades |
-| [CHANGELOG.md](CHANGELOG.md) | Histórico de versões |
+| [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md) | Histórico de versões |
 
 ## Compilação
 

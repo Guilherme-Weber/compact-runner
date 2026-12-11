@@ -1,0 +1,198 @@
+# Changelog
+
+[English](CHANGELOG.md) · **Português (Brasil)**
+
+Todas as mudanças relevantes do projeto. Formato baseado em
+[Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
+[Versionamento Semântico](https://semver.org/lang/pt-BR/).
+
+## [Não lançado]
+
+### Adicionado
+
+- Interface em inglês (padrão) ou português do Brasil: chave `language` no `compact-runner.toml`
+  (`"auto"`, `"en-US"`, `"pt-BR"`) e opção `--language`. Em `auto` segue o idioma de exibição do
+  Windows (português → pt-BR, qualquer outro → inglês). Vale para menu, TUI, saída `--no-tui`,
+  dry-run, relatório em texto e mensagens de erro.
+- Testes que falham quando um texto marcado fica sem tradução pt-BR, quando uma tradução deixa de
+  ser usada ou quando os marcadores `{0}` diferem entre os idiomas.
+- Capturas `docs/images/*.pt-BR.png` para o `README.pt-BR.md`.
+
+### Alterado
+
+- Comentários do `compact-runner.toml` padrão e ajuda da linha de comando (`--help`) em inglês.
+- Uma configuração com `language` não é lida por versões até a 0.1.5 (chave desconhecida).
+- Comentários do código, workflows, scripts, `clippy.toml` e `SECURITY.md` em inglês. As notas
+  da release geradas pelo `scripts/package.ps1` (instalação e verificação) também.
+- Changelog em inglês (`CHANGELOG.md`) com versão em português (`CHANGELOG.pt-BR.md`, também no
+  ZIP); as notas da release vêm da versão em inglês e apontam para a em português.
+
+### Corrigido
+
+- O aviso de falta de privilégio de administrador segue o idioma escolhido (ficava em português).
+
+## [0.1.5] - 2026-12-10
+
+### Adicionado
+
+- `scripts/regression.ps1`: análise de regressão contra uma versão publicada (dry-run com a
+  configuração, `--init-config` e compactação LZX real com relatório JSON, comparados lado a lado).
+- Aviso na TUI e no modo `--no-tui` quando um `compact.exe` em execução não entra no Job Object
+  (ele sobreviveria a um encerramento abrupto do compact-runner).
+- README em inglês (`README.md`) com versão em português (`README.pt-BR.md`), capturas da TUI e
+  documentação em `docs/` (configuração, arquitetura e desenvolvimento).
+- `scripts/screenshots.ps1`: gera `docs/images/run.png` e `menu.png` a partir dos dados fixos
+  dos testes da interface (navegador headless em 2x DPI).
+
+### Alterado
+
+- Regras de arquitetura viram verificação: `#![deny(unsafe_code)]` com exceção só em `platform`
+  e no novo módulo `winhttp` (transporte do auto-updater), e `clippy.toml` com
+  `disallowed-methods` para processos filhos, terminal, panic hook, `process::exit`,
+  `thread::sleep` e `LoadLibrary*`.
+- `cargo audit` falha também em avisos (`.cargo/audit.toml`), audita o `fuzz/Cargo.lock` e roda
+  todo dia no CI, além de a cada push.
+- `scripts/package.ps1` exige PowerShell 7 (`#Requires`), e o toolchain do fuzz inclui `rustfmt`.
+- O ZIP da release inclui também o `README.pt-BR.md`.
+- `siphasher` 1.0.4 → 1.0.5 (patch).
+- SHA-256 em hex num único `sha256_hex`, com teste de vetores conhecidos (FIPS 180-2).
+- Teste de cancelamento do runner guiado por evento, sem `sleep`.
+
+### Removido
+
+- Clone sem uso (`shown`) no planejador de `[[folders]]`.
+
+### Segurança
+
+- `compact.exe` é iniciado pelo caminho absoluto do diretório do sistema (`GetSystemDirectoryW`).
+  Com o nome sem caminho, o Windows procurava antes na pasta do `compact-runner.exe`, e um
+  `compact.exe` colocado ao lado dele rodaria como administrador.
+
+## [0.1.4] - 2026-12-10
+
+### Alterado
+
+- `chrono` (sem mantenedor, RUSTSEC-2026-0543) substituído por `jiff` 1.x. O relatório JSON
+  exportado mantém as datas em RFC 3339 com offset (ex. `2026-11-28T10:00:00-03:00`), sem a
+  anotação de fuso.
+- Dependências atualizadas para as versões mais recentes: `windows` 0.101, `toml` 1.x,
+  `sha2` 0.11, `serde_json` 1.0.157 e demais atualizações compatíveis.
+- Toolchain Rust 1.100.1 e nightly do fuzz `nightly-2026-12-10`.
+- CI: `cargo-audit` 0.23.0, `taiki-e/install-action` 2.90.18 e job de publicação em
+  `ubuntu-26.04`.
+
+### Segurança
+
+- `serde_json` 1.0.157 corrige RUSTSEC-2026-0649, RUSTSEC-2026-0650 (estouro de pilha ao ler
+  JSON não confiável, como o da API de releases usada pelo auto-updater) e RUSTSEC-2026-0659.
+- `cargo audit` sem nenhum aviso permitido.
+
+## [0.1.3] - 2026-12-03
+
+### Adicionado
+
+- Ampliação da suíte de testes unitários (de 71 para 86 testes), cobrindo matriz de lançamento
+  da CLI, `CompactOs`, reparse points, pastas inacessíveis, configurações apenas com
+  `[[folders]]`, `--uncompact-excluded`, motor de streams do `runner` (cancelamento, `/I`,
+  loteamento e stderr), redirecionamento/cabeçalhos e troca atômica/rollback no auto-updater.
+
+### Alterado
+
+- Sessão única de terminal (`TerminalSession`) com tema passado explicitamente às telas,
+  evitando flicker entre o menu inicial e a execução.
+- Menu inicial reorganizado em `tui/menu/{mod,state,render}.rs` com estado encapsulado
+  (`PathInput` com cache de existência) e renderização 100% pura (sem `is_dir()` por frame).
+- Planejador unificado em `discovery::plan_run` com *seam* interno de leitura (`FsView`/`MemFs`)
+  compartilhado por testes unitários e pelo alvo de fuzz `path_rules`.
+- Coordenador `ActiveRun` compartilhado entre modo TUI e `--no-tui`, e motor de streams separado
+  do spawn de `compact.exe` no `runner`.
+- Adaptadores Win32 consolidados em `platform.rs` (substituindo `elevation.rs` e `disk_info.rs`),
+  `printable` movido para `report.rs`, parsing/resolução de modos concentrados em `cli.rs` e
+  validador único de `update_repo`.
+
+### Corrigido
+
+- Tema escolhido com `t` no menu inicial agora é preservado ao iniciar a compactação na TUI.
+- Configurações apenas com `[[folders]]` (ou com regras `[[folders]]` em unidades fora de
+  `[[drives]]`) agora montam planos corretamente em vez de falhar com plano vazio.
+- `--uncompact-excluded` passa a usar a mesma normalização de `excludes` do planejador,
+  ignorando caminhos de outras unidades.
+- Modo `--no-tui` agora responde a `CTRL_BREAK_EVENT` e `CTRL_CLOSE_EVENT` cancelando os
+  processos `compact.exe` filhos.
+- Execuções canceladas passam a reportar os diretórios já visitados (`live_dirs_visited`) em
+  vez de `0`.
+
+## [0.1.2] - 2026-11-28
+
+### Adicionado
+
+- Fuzzing com `cargo-fuzz` (libFuzzer + AddressSanitizer) em sete alvos: saída do `compact.exe`,
+  números localizados, JSON da API de releases, ZIP do auto-updater, `compact-runner.toml`, regras
+  `[[folders]]` e exclusões, e sanitização de texto da TUI. Script `scripts/fuzz.ps1`, workflow
+  semanal `fuzz.yml` e sementes em `fuzz/seeds/` verificadas também pelo `cargo test`.
+- Avisos no dry-run, no modo texto e no log do disco para regras `[[folders]]` que não foram
+  aplicadas (pasta inexistente, excluída, dentro de junction ou inacessível).
+- Validação da configuração: caminho absoluto com letra de unidade e sem duplicatas em
+  `[[folders]]`, e `update_repo` no formato `dono/repositorio`.
+- `dependabot.yml` para as actions e ambiente `release` (só tags `v*`) no job que publica a release.
+- Testes do relatório final (texto e JSON), da montagem dos planos pela linha de comando e do menu.
+
+### Alterado
+
+- `compact-runner.toml` padrão: `C:\Modding`, `C:\Programs` e `C:\SteamGames` compactadas em LZX
+  por regras `[[folders]]` (saíram das exclusões do `C:`); o restante do `C:` segue em XPRESS4K.
+- Regras `[[folders]]` valem também para as subpastas, e a mais específica vence (antes só o
+  caminho exato casava, e a opção `[2]` usava o algoritmo do disco numa subpasta de uma pasta LZX).
+- Uma regra dentro de outra pasta do plano divide a pasta-pai: os arquivos soltos dela viram uma
+  tarefa sem `/S` e cada subpasta é planejada separadamente. Antes a regra entrava no fim da fila e
+  não fazia efeito, porque a pasta-pai já tinha compactado tudo com o algoritmo dela.
+- Chaves desconhecidas no `compact-runner.toml` são rejeitadas com erro. Antes um erro de digitação
+  como `exludes` era ignorado e deixava as exclusões vazias, colocando `C:\Windows` na fila.
+- Falha de integridade ou de instalação na atualização aparece no cabeçalho do menu como
+  "atualização falhou", em vez de "offline / sem release".
+
+### Corrigido
+
+- Linha de taxa de compressão com número gigante não vira mais taxa infinita (`inf`) no relatório.
+- Extração do executável no auto-updater limita a memória reservada e lida a 64 MiB, em vez de
+  confiar no tamanho declarado no cabeçalho do ZIP (o fuzz achou uma alocação de 4 GB).
+- Variação do espaço livre no relatório é calculada sem estouro no cast `u64 -> i64`.
+- Falhas por panic nos alvos de fuzz passam a gravar a entrada em `fuzz/artifacts/` no Windows.
+
+## [0.1.1] - 2026-11-28
+
+### Alterado
+
+- A caixa de log de um disco sai da grade da TUI assim que a compactação dele termina (concluída
+  ou cancelada), e os discos que ainda estão rodando ocupam o espaço liberado. O foco passa para a
+  próxima caixa ativa, e o painel de status continua listando todos os discos. Ao fim da run,
+  todas as caixas voltam a aparecer para consulta dos logs (tecla `r`).
+
+## [0.1.0] - 2026-11-28
+
+### Adicionado
+
+- Execução paralela de `compact.exe` pasta por pasta em modo Administrador com 1 worker ativo por
+  disco (`C:`, `D:`, `E:`, `F:`) e encerramento seguro de processos filhos via Windows Job Object.
+- Configuração portátil `compact-runner.toml` carregada/gerada automaticamente na pasta do
+  executável, com regras por disco, regras por pasta (`[[folders]]`), exclusões de 1º nível e
+  exclusões aninhadas (expansão automática em torno de pastas excluídas do Windows em
+  `Program Files`, `Program Files (x86)` e `ProgramData`).
+- Menu inicial interativo na TUI:
+  - `[1]` compactar todas as pastas configuradas (padrão com `Enter`);
+  - `[2]` compactar pasta específica com suporte a colar caminho (`Ctrl+V`, `Win+V`, `Shift+Ins`,
+    botão direito), detecção automática do algoritmo do disco e rolagem horizontal do campo;
+  - `[3]` descompactar (`compact /U /S /A /I /EXE`) todas as pastas excluídas seguindo a
+    configuração (`--uncompact-excluded`);
+  - `[4]` sair.
+- Interface TUI com 1 caixa de log ao vivo por disco em execução, painel de status da run abaixo,
+  contador incremental em segundo plano de subpastas restantes (`visitadas/total · faltam N`),
+  5 temas de cor (tecla `t`, com suporte a `NO_COLOR`), zoom (`z`), mouse (`m`), ajuda (`?`) e
+  relatório final exportável em texto ou JSON.
+- Atualização automática via GitHub Releases usando WinHTTP (TLS nativo do Windows), verificação
+  obrigatória de SHA-256 e cabeçalho PE (`MZ`), troca atômica preservando `compact-runner.toml`.
+- Script auxiliar `scripts/uncompact-excluded.ps1` para descompressão alinhada ao
+  `compact-runner.toml` (com suporte a `-DryRun`).
+- Hardening para processo elevado: manifesto UAC `requireAdministrator`,
+  `/DEPENDENTLOADFLAG:0x800`, `SetDefaultDllDirectories(SYSTEM32)`, CRT estático (`+crt-static`)
+  e build determinístico sem vazamento de caminhos locais.

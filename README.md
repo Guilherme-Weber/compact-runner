@@ -56,7 +56,7 @@ Details in [docs/architecture.md](docs/architecture.md) and [docs/development.md
 ## Installation
 
 1. Download `compact-runner-<version>-win64.zip` from the [latest release](https://github.com/Guilherme-Weber/compact-runner/releases/latest).
-2. Extract it to a folder you keep (for example `C:\Tools\compact-runner`). The ZIP contains `compact-runner.exe`, the default `compact-runner.toml`, and the license, the READMEs (English and Brazilian Portuguese), changelog, and security policy.
+2. Extract it to a folder you keep (for example `C:\Tools\compact-runner`). The ZIP contains `compact-runner.exe`, the default `compact-runner.toml`, and the license, the READMEs and changelogs (English and Brazilian Portuguese), and the security policy.
 3. Review `compact-runner.toml`, then run `compact-runner.exe`. Windows asks for administrator rights.
 
 > [!NOTE]

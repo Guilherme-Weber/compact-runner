@@ -8,7 +8,8 @@
     and the `--version` output, copies `compact-runner.exe` to the root and writes:
       - dist\compact-runner-<version>-win64.zip
       - dist\compact-runner-<version>-win64.zip.sha256
-      - dist\notes.md (taken from the matching CHANGELOG.md section)
+      - dist\notes.md (taken from the matching CHANGELOG.md section, with a link to
+        CHANGELOG.pt-BR.md; both changelogs must have the section)
 
 .EXAMPLE
     .\scripts\package.ps1
@@ -93,6 +94,7 @@ Copy-Item (Join-Path $root 'LICENSE') $stage
 Copy-Item (Join-Path $root 'README.md') $stage
 Copy-Item (Join-Path $root 'README.pt-BR.md') $stage
 Copy-Item (Join-Path $root 'CHANGELOG.md') $stage
+Copy-Item (Join-Path $root 'CHANGELOG.pt-BR.md') $stage
 Copy-Item (Join-Path $root 'SECURITY.md') $stage
 
 $gitTs = $null
@@ -129,15 +131,25 @@ try {
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")
 
-# Release notes: the "## [<version>]" section of CHANGELOG.md
+# Release notes: the "## [<version>]" section of CHANGELOG.md. CHANGELOG.pt-BR.md must have the
+# same section, so the Portuguese history never falls behind.
+function Get-ChangelogSection([string]$File) {
+    [regex]::Match(
+        (Get-Content (Join-Path $root $File) -Raw),
+        "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)"
+    )
+}
 $notes = Join-Path $dist 'notes.md'
 if (Test-Path $notes) { Remove-Item $notes -Force }
-$section = [regex]::Match(
-    (Get-Content (Join-Path $root 'CHANGELOG.md') -Raw),
-    "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)"
+$section = Get-ChangelogSection 'CHANGELOG.md'
+$missing = @(
+    if (-not $section.Success) { 'CHANGELOG.md' }
+    if (-not (Get-ChangelogSection 'CHANGELOG.pt-BR.md').Success) { 'CHANGELOG.pt-BR.md' }
 )
-if ($section.Success) {
+if (-not $missing) {
     $verify = @"
+
+Notas em português: [CHANGELOG.pt-BR.md](https://github.com/Guilherme-Weber/compact-runner/blob/v$version/CHANGELOG.pt-BR.md).
 
 ## Install and verify
 
@@ -157,9 +169,9 @@ gh attestation verify $name.zip -R Guilherme-Weber/compact-runner
     [IO.File]::WriteAllText($notes, $section.Groups[1].Value.Trim() + "`n" + $verify)
     Write-Host "Notes: $notes"
 } elseif ($RequireNotes) {
-    throw "CHANGELOG.md has no [$version] section"
+    throw "No [$version] section in: $($missing -join ', ')"
 } else {
-    Write-Warning "CHANGELOG.md has no [$version] section: no release notes"
+    Write-Warning "No [$version] section in: $($missing -join ', '): no release notes"
 }
 
 Remove-Item $stage -Recurse -Force
