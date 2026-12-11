@@ -19,6 +19,7 @@ All notable changes to the project. The format is based on
 - `docs/images/*.pt-BR.png` screenshots for `README.pt-BR.md`.
 - Versioned `.githooks/pre-commit` (enable with `git config core.hooksPath .githooks`): rejects
   staged text files with control characters, the same check CI runs.
+- Test coverage summary in CI (`cargo llvm-cov`, written to the job summary; no fixed target).
 
 ### Changed
 
