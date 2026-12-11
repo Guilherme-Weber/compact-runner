@@ -9,6 +9,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
+use crate::i18n::{tr, trf};
 use crate::report::printable;
 use crate::update::{self, ReleaseInfo};
 
@@ -41,12 +42,12 @@ pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState, t: Theme) {
     }
 
     let footer_text = match st.mode() {
-        MenuMode::MainMenu => {
-            " [Enter] Confirmar  [↑/↓ ou 1-4] Escolher  [Ctrl+V] Colar pasta direto  [t] Tema  [q/Esc] Sair "
-        }
-        MenuMode::SingleFolderInput => {
-            " [Enter] Iniciar compactação  [Tab] Trocar algoritmo  [Ctrl+V] Colar caminho  [Ctrl+U] Limpar  [Esc] Voltar "
-        }
+        MenuMode::MainMenu => tr(
+            " [Enter] Confirm  [↑/↓ or 1-4] Choose  [Ctrl+V] Paste folder  [t] Theme  [q/Esc] Quit ",
+        ),
+        MenuMode::SingleFolderInput => tr(
+            " [Enter] Start compression  [Tab] Change algorithm  [Ctrl+V] Paste path  [Ctrl+U] Clear  [Esc] Back ",
+        ),
     };
     frame.render_widget(
         Paragraph::new(footer_text).style(Style::new().fg(t.label)),
@@ -71,27 +72,27 @@ fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t: Th
             Style::new().fg(t.label),
         ),
         UpdateBanner::Checking => Span::styled(
-            format!(" {} verificando updates... ", st.spinner_char()),
+            trf!(" {0} checking for updates... ", st.spinner_char()),
             Style::new().fg(t.accent),
         ),
         UpdateBanner::UpToDate => Span::styled(
-            format!(" ✓ v{} (atualizada) ", update::current_version()),
+            trf!(" ✓ v{0} (up to date) ", update::current_version()),
             Style::new().fg(t.ok),
         ),
         UpdateBanner::Offer(rel) => Span::styled(
-            format!(" ! nova versão v{} ", rel.version),
+            trf!(" ! new version v{0} ", rel.version),
             Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
         ),
         UpdateBanner::Applying(ver) => Span::styled(
-            format!(" {} atualizando para v{ver}... ", st.spinner_char()),
+            trf!(" {0} updating to v{1}... ", st.spinner_char(), ver),
             Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
         ),
         UpdateBanner::Failed(err) if err.is_offline() => Span::styled(
-            format!(" v{} (offline / sem release) ", update::current_version()),
+            trf!(" v{0} (offline / no release) ", update::current_version()),
             Style::new().fg(t.label),
         ),
         UpdateBanner::Failed(err) => Span::styled(
-            format!(" ✗ atualização falhou: {} ", printable(&err.to_string())),
+            trf!(" ✗ update failed: {0} ", printable(&err.to_string())),
             Style::new().fg(t.fail).add_modifier(Modifier::BOLD),
         ),
     };
@@ -133,7 +134,7 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(t.border_focus))
         .title(Span::styled(
-            " O que você deseja fazer? ",
+            tr(" What do you want to do? "),
             Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
 
@@ -142,18 +143,22 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t
 
     let options = [
         (
-            "[1] Compactar todas as pastas (padrão)",
-            "Executa todos os discos e regras do compact-runner.toml em paralelo (1 compact por disco).",
+            tr("[1] Compress all folders (default)"),
+            tr(
+                "Runs every drive and rule of compact-runner.toml in parallel (1 compact per drive).",
+            ),
         ),
         (
-            "[2] Compactar uma pasta específica",
-            "Cole (Ctrl+V / Win+V / botão direito) ou digite o caminho de uma pasta.",
+            tr("[2] Compress one folder"),
+            tr("Paste (Ctrl+V / Win+V / right click) or type the path of a folder."),
         ),
         (
-            "[3] Descompactar pastas excluídas (seguir config)",
-            "Roda compact /U /S /A /I /EXE em todas as pastas de excludes (Windows, etc.) em paralelo por disco.",
+            tr("[3] Uncompress excluded folders (follow config)"),
+            tr(
+                "Runs compact /U /S /A /I /EXE on every folder in excludes (Windows, etc.) in parallel per drive.",
+            ),
         ),
-        ("[4] Sair", "Encerra o compact-runner."),
+        (tr("[4] Quit"), tr("Closes compact-runner.")),
     ];
 
     let mut y = inner.y.saturating_add(1);
@@ -197,7 +202,7 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(t.border_focus))
         .title(Span::styled(
-            " Compactar uma pasta específica ",
+            tr(" Compress one folder "),
             Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
 
@@ -220,7 +225,7 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t
 
     frame.render_widget(
         Paragraph::new(
-            "Cole (Ctrl+V / Win+V / botão direito / Shift+Ins) ou digite o caminho da pasta e pressione Enter:",
+            tr("Paste (Ctrl+V / Win+V / right click / Shift+Ins) or type the folder path and press Enter:"),
         )
         .style(Style::new().fg(t.label))
         .wrap(Wrap { trim: true }),
@@ -264,25 +269,25 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t
     } else if let Some(path) = st.current_input_path() {
         if st.input_dir_exists() {
             Line::from(Span::styled(
-                format!("✓ Pasta encontrada: {}", path.display()),
+                trf!("✓ Folder found: {0}", path.display()),
                 Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
             ))
         } else {
             Line::from(Span::styled(
-                "! Pasta ainda não encontrada (verifique o caminho)",
+                tr("! Folder not found yet (check the path)"),
                 Style::new().fg(t.warn),
             ))
         }
     } else {
         Line::from(Span::styled(
-            "Exemplo: D:\\Games\\Cyberpunk 2077  ou  \"C:\\Users\\SeuUsuario\\Downloads\"",
+            tr("Example: D:\\Games\\Cyberpunk 2077  or  \"C:\\Users\\YourUser\\Downloads\""),
             Style::new().fg(t.label),
         ))
     };
     frame.render_widget(Paragraph::new(status_line), status_area);
 
     let alg_line = Line::from(vec![
-        Span::styled("Algoritmo: ", Style::new().fg(t.label)),
+        Span::styled(tr("Algorithm: "), Style::new().fg(t.label)),
         Span::styled(
             format!(" {} ", st.selected_algorithm()),
             Style::new()
@@ -290,7 +295,7 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t
                 .add_modifier(Modifier::BOLD | Modifier::REVERSED),
         ),
         Span::styled(
-            "  (pressione Tab para alternar entre XPRESS4K / XPRESS8K / XPRESS16K / LZX)",
+            tr("  (press Tab to switch between XPRESS4K / XPRESS8K / XPRESS16K / LZX)"),
             Style::new().fg(t.label),
         ),
     ]);
@@ -337,19 +342,21 @@ fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInf
 
     let lines = vec![
         Line::from(vec![
-            Span::styled("Nova versão disponível: ", Style::new().fg(t.text)),
+            Span::styled(tr("New version available: "), Style::new().fg(t.text)),
             Span::styled(
                 format!("v{}", rel.version),
                 Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("  (atual: v{})", update::current_version()),
+                trf!("  (current: v{0})", update::current_version()),
                 Style::new().fg(t.label),
             ),
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "O pacote será baixado do GitHub, verificado via SHA-256 e seu compact-runner.toml será preservado.",
+            tr(
+                "The package will be downloaded from GitHub, checked with SHA-256, and your compact-runner.toml will be kept.",
+            ),
             Style::new().fg(t.label),
         )),
         Line::from(""),
@@ -358,12 +365,12 @@ fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInf
                 "  [Y / S] ",
                 Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
             ),
-            Span::styled("Atualizar agora e reiniciar    ", Style::new().fg(t.text)),
+            Span::styled(tr("Update now and restart    "), Style::new().fg(t.text)),
             Span::styled(
                 "[N / Esc] ",
                 Style::new().fg(t.label).add_modifier(Modifier::BOLD),
             ),
-            Span::styled("Continuar sem atualizar", Style::new().fg(t.label)),
+            Span::styled(tr("Continue without updating"), Style::new().fg(t.label)),
         ]),
     ];
 
@@ -372,7 +379,7 @@ fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInf
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(t.warn))
         .title(Span::styled(
-            " Auto-Updater — Nova Release ",
+            tr(" Auto-Updater — New Release "),
             Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
         ));
 
@@ -394,13 +401,15 @@ fn render_update_applying_modal(
 
     let lines = vec![
         Line::from(Span::styled(
-            format!(
-                " {spinner} Baixando v{version}, verificando SHA-256 e substituindo executável..."
+            trf!(
+                " {0} Downloading v{1}, checking SHA-256 and replacing the executable...",
+                spinner,
+                version
             ),
             Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            "   Aguarde — o programa será reiniciado automaticamente.",
+            tr("   Please wait — the program will restart automatically."),
             Style::new().fg(t.label),
         )),
     ];
@@ -410,7 +419,7 @@ fn render_update_applying_modal(
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(t.accent))
         .title(Span::styled(
-            " Atualizando compact-runner ",
+            tr(" Updating compact-runner "),
             Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
 
@@ -465,13 +474,13 @@ mod tests {
         st.apply_update_check(Ok(UpdateCheckOutcome::Unavailable(UpdateError::Network(
             "timeout".to_owned(),
         ))));
-        assert!(header(&mut st).contains("offline / sem release"));
+        assert!(header(&mut st).contains("offline / no release"));
 
         st.apply_update_check(Ok(UpdateCheckOutcome::Unavailable(UpdateError::Integrity(
             "checksum SHA-256 do pacote não confere com a release".to_owned(),
         ))));
         let text = header(&mut st);
-        assert!(text.contains("pacote rejeitado"), "{text}");
+        assert!(text.contains("package rejected"), "{text}");
         assert!(!text.contains("offline"));
     }
 
@@ -493,6 +502,13 @@ mod tests {
     #[test]
     #[ignore = "writes docs/images HTML (scripts/screenshots.ps1)"]
     fn documentation_screenshot_menu() {
+        use crate::i18n::{Lang, with_language};
+        with_language(Lang::En, || menu_shot("menu"));
+        with_language(Lang::PtBr, || menu_shot("menu.pt-BR"));
+    }
+
+    /// Draws the screenshot fixture in the current language (state built after the switch).
+    fn menu_shot(name: &str) {
         let cfg = AppConfig::default();
         let mut st = MenuState::new(
             &cfg,
@@ -504,6 +520,6 @@ mod tests {
         terminal
             .draw(|f| render_menu(f, &mut st, TEST_THEME))
             .unwrap();
-        crate::tui::shots::write_shot("menu", terminal.backend().buffer());
+        crate::tui::shots::write_shot(name, terminal.backend().buffer());
     }
 }

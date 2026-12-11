@@ -11,6 +11,7 @@ use ratatui::{
 use tokio::sync::oneshot;
 
 use crate::config::{Algorithm, AppConfig};
+use crate::i18n::{tr, trf};
 use crate::report::printable;
 use crate::update::{PendingRestart, ReleaseInfo, UpdateCheckOutcome, UpdateError};
 
@@ -147,7 +148,7 @@ impl MenuState {
         checking_updates: bool,
     ) -> Self {
         let config_path_display = config_path.map_or_else(
-            || "padrão embutido".to_owned(),
+            || tr("built-in default").to_owned(),
             |p| printable(&p.display().to_string()).into_owned(),
         );
 
@@ -159,15 +160,15 @@ impl MenuState {
             let exc = if d.excludes.is_empty() {
                 String::new()
             } else if d.excludes.len() <= 4 {
-                format!(" (exceto: {})", d.excludes.join(", "))
+                trf!(" (except: {0})", d.excludes.join(", "))
             } else {
                 let preview = d.excludes[..3].join(", ");
-                format!(" ({} exclusões: {preview}, ...)", d.excludes.len())
+                trf!(" ({0} exclusions: {1}, ...)", d.excludes.len(), preview)
             };
             config_summary.push(format!("{letter} -> {}{exc}", d.algorithm));
         }
         for f in &cfg.folders {
-            config_summary.push(format!("Pasta: {} -> {}", f.path.display(), f.algorithm));
+            config_summary.push(trf!("Folder: {0} -> {1}", f.path.display(), f.algorithm));
         }
 
         Self {
@@ -275,7 +276,7 @@ impl MenuState {
             }
             Err(_) => {
                 self.update_banner = UpdateBanner::Failed(UpdateError::Install(
-                    "thread de atualização encerrada".to_owned(),
+                    tr("update thread ended").to_owned(),
                 ));
                 None
             }
@@ -289,8 +290,7 @@ impl MenuState {
             }
             _ => {
                 if self.mode == MenuMode::SingleFolderInput {
-                    self.path_input.error =
-                        Some("Área de transferência vazia ou sem texto.".to_owned());
+                    self.path_input.error = Some(tr("Clipboard empty or without text.").to_owned());
                 }
             }
         }
@@ -471,7 +471,7 @@ impl MenuState {
     fn submit_single_folder(&mut self) -> (bool, MenuAction) {
         match self.path_input.current_path() {
             None => {
-                self.path_input.error = Some("Cole ou digite o caminho de uma pasta.".to_owned());
+                self.path_input.error = Some(tr("Paste or type the path of a folder.").to_owned());
                 (true, MenuAction::None)
             }
             Some(path) if path.is_dir() => {
@@ -486,7 +486,7 @@ impl MenuState {
             }
             Some(path) => {
                 self.path_input.dir_exists = false;
-                self.path_input.error = Some(format!("Pasta não encontrada: {}", path.display()));
+                self.path_input.error = Some(trf!("Folder not found: {0}", path.display()));
                 (true, MenuAction::None)
             }
         }
@@ -644,10 +644,7 @@ mod tests {
         // Enter com pasta inexistente mostra erro e não dispara a run.
         let (_, act) = st.handle_key(press(KeyCode::Enter), &cfg);
         assert_eq!(act, MenuAction::None);
-        assert!(
-            st.input_error()
-                .is_some_and(|e| e.contains("não encontrada"))
-        );
+        assert!(st.input_error().is_some_and(|e| e.contains("not found")));
         st.handle_key(press(KeyCode::Esc), &cfg);
         assert_eq!(st.mode(), MenuMode::MainMenu);
     }

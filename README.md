@@ -19,7 +19,7 @@
   <img src="docs/images/run.png" alt="compact-runner run screen: one live log box per drive (C: XPRESS4K, D:, E:, F: LZX) and the run status panel with per-drive progress and space saved" width="100%" />
 </p>
 
-`compact-runner` compresses whole drives with the Windows built-in `compact.exe` (WOF: XPRESS4K, XPRESS8K, XPRESS16K, LZX) without touching the folders Windows needs uncompressed. It keeps one `compact.exe` running per drive in parallel, shows a live log box per drive, and ends with a report of the space saved, exportable as text or JSON. The interface is in Brazilian Portuguese; the code, documentation, and CLI flags are in English.
+`compact-runner` compresses whole drives with the Windows built-in `compact.exe` (WOF: XPRESS4K, XPRESS8K, XPRESS16K, LZX) without touching the folders Windows needs uncompressed. It keeps one `compact.exe` running per drive in parallel, shows a live log box per drive, and ends with a report of the space saved, exportable as text or JSON. The interface is in English or Brazilian Portuguese (it follows the Windows display language; `language` in the configuration or `--language` picks one).
 
 <details>
 <summary><strong>Start menu screenshot</strong></summary>
@@ -106,6 +106,7 @@ On start, `compact-runner` checks for updates in the background and opens the st
 | `--compact-os` | Use `compact /CompactOS:always` for `C:\Windows` |
 | `--no-tui` / `--no-update` | Plain line output / skip the update check |
 | `--export <file>` | Save the final report (`.json` for JSON, any other extension for text) |
+| `--language auto\|en-US\|pt-BR` | Interface language for this run (overrides `language` in the configuration) |
 
 TUI keys: `1`-`9`/`Tab` focus a drive, `↑`/`↓` scroll its log, `z` zoom, `r` final report, `t` theme, `m` mouse, `?` help, `q` cancel safely (twice forces exit). The full list is in [docs/configuration.md](docs/configuration.md#tui-keys).
 
@@ -114,6 +115,8 @@ TUI keys: `1`-`9`/`Tab` focus a drive, `↑`/`↓` scroll its log, `z` zoom, `r`
 `compact-runner.toml` lives next to the executable and is created with safe defaults on first run. Each `[[drives]]` entry sets the algorithm and the exclusions for a drive; `[[folders]]` rules override the algorithm for one folder and its subfolders. Unknown keys are rejected, so a typo never silently empties an exclusion list.
 
 ```toml
+language = "auto"   # or "en-US" / "pt-BR"
+
 [[drives]]
 letter = "C"
 algorithm = "XPRESS4K"

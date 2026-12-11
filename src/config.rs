@@ -6,6 +6,8 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{LanguageSetting, tr, trf};
+
 pub const DEFAULT_CONFIG_FILENAME: &str = "compact-runner.toml";
 
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("../compact-runner.toml");
@@ -98,6 +100,9 @@ pub struct AppConfig {
     pub drives: Vec<DriveConfig>,
     #[serde(default)]
     pub folders: Vec<FolderRule>,
+    /// Interface language: `auto` (Windows display language), `en-US` or `pt-BR`.
+    #[serde(default)]
+    pub language: LanguageSetting,
 }
 
 fn default_update_repo() -> String {
@@ -172,25 +177,31 @@ impl AppConfig {
 
     fn read_and_validate(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
-            .with_context(|| format!("Falha ao ler configuração em {}", path.display()))?;
+            .with_context(|| trf!("Could not read the configuration at {0}", path.display()))?;
         let cfg: Self = toml::from_str(&content)
-            .with_context(|| format!("Configuração inválida em {}", path.display()))?;
+            .with_context(|| trf!("Invalid configuration at {0}", path.display()))?;
         cfg.validate()
-            .with_context(|| format!("Configuração inválida em {}", path.display()))?;
+            .with_context(|| trf!("Invalid configuration at {0}", path.display()))?;
         Ok(cfg)
     }
 
     pub fn validate(&self) -> Result<()> {
         if self.drives.is_empty() && self.folders.is_empty() {
             bail!(
-                "A configuração precisa definir ao menos um disco em [[drives]] ou pasta em [[folders]]."
+                "{}",
+                tr(
+                    "The configuration must define at least one drive in [[drives]] or folder in [[folders]]."
+                )
             );
         }
         let mut seen = Vec::with_capacity(self.drives.len());
         for drive in &self.drives {
             let letter = drive.normalized_letter()?;
             if seen.contains(&letter) {
-                bail!("Disco duplicado na configuração: {letter}:");
+                bail!(
+                    "{}",
+                    trf!("Duplicate drive in the configuration: {0}:", letter)
+                );
             }
             seen.push(letter);
         }
@@ -200,16 +211,26 @@ impl AppConfig {
             let shown = rule.path.display();
             let key = normalize_path_key(&rule.path.to_string_lossy());
             let Some(letter) = drive_letter_from_path(&rule.path) else {
-                bail!("Regra [[folders]] sem letra de unidade: '{shown}' (use ex.: C:\\Jogos)");
+                bail!(
+                    "{}",
+                    trf!(
+                        "[[folders]] rule without a drive letter: '{0}' (e.g. C:\\Games)",
+                        shown
+                    )
+                );
             };
             let root = format!("{}:", letter.to_ascii_lowercase());
             if key != root && !key.starts_with(&format!("{root}\\")) {
                 bail!(
-                    "Regra [[folders]] com caminho relativo à unidade: '{shown}' (use ex.: C:\\Jogos)"
+                    "{}",
+                    trf!(
+                        "[[folders]] rule with a drive-relative path: '{0}' (e.g. C:\\Games)",
+                        shown
+                    )
                 );
             }
             if seen_rules.contains(&key) {
-                bail!("Regra [[folders]] duplicada: '{shown}'");
+                bail!("{}", trf!("Duplicate [[folders]] rule: '{0}'", shown));
             }
             seen_rules.push(key);
         }
@@ -220,7 +241,7 @@ impl AppConfig {
 
     pub fn write_default_file(path: &Path) -> Result<()> {
         fs::write(path, DEFAULT_CONFIG_TOML)
-            .with_context(|| format!("Falha ao escrever arquivo padrão em {}", path.display()))
+            .with_context(|| trf!("Could not write the default file at {0}", path.display()))
     }
 
     /// Resolves the preferred compression algorithm for an arbitrary folder path:
@@ -291,7 +312,13 @@ pub fn validate_update_repo(repo: &str) -> Result<()> {
     };
     match repo.split_once('/') {
         Some((owner, name)) if valid_part(owner) && valid_part(name) => Ok(()),
-        _ => bail!("update_repo inválido: '{repo}' (use o formato dono/repositorio)"),
+        _ => bail!(
+            "{}",
+            trf!(
+                "Invalid update_repo: '{0}' (use the owner/repository format)",
+                repo
+            )
+        ),
     }
 }
 
@@ -308,7 +335,10 @@ pub fn normalize_drive_letter(raw: &str) -> Result<char> {
     let mut chars = trimmed.chars();
     match (chars.next(), chars.next()) {
         (Some(ch), None) if ch.is_ascii_alphabetic() => Ok(ch.to_ascii_uppercase()),
-        _ => bail!("Letra de unidade inválida: '{raw}' (use ex.: C, D, E, F)"),
+        _ => bail!(
+            "{}",
+            trf!("Invalid drive letter: '{0}' (e.g. C, D, E, F)", raw)
+        ),
     }
 }
 

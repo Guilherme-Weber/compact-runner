@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::theme::{self, Theme};
+use crate::i18n::{tr, trf};
 
 /// Dimensões mínimas de terminal suportadas por todas as telas da TUI.
 pub(super) const MIN_WIDTH: u16 = 50;
@@ -244,13 +245,16 @@ pub(super) fn render_too_small(
 ) {
     let mut msg = vec![
         Line::from(Span::styled(
-            "terminal muito pequeno",
+            tr("terminal too small"),
             Style::new().fg(t.title).add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            format!(
-                "mínimo: {}x{}  |  atual: {}x{}",
-                MIN_WIDTH, MIN_HEIGHT, area.width, area.height
+            trf!(
+                "minimum: {0}x{1}  |  current: {2}x{3}",
+                MIN_WIDTH,
+                MIN_HEIGHT,
+                area.width,
+                area.height
             ),
             Style::new().fg(t.label),
         )),

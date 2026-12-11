@@ -8,6 +8,7 @@ use humansize::{BINARY, format_size};
 use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{tr, trf, yes_no};
 use crate::platform::DiskSpaceSnapshot;
 
 /// Replaces control characters from external output (`compact.exe`, file names) with `?`
@@ -167,43 +168,56 @@ impl FinalReport {
     pub fn format_plain_text(&self) -> String {
         let mut out = String::new();
         let status = if self.cancelled {
-            "CANCELADO PELO USUÁRIO"
+            tr("CANCELLED BY THE USER")
         } else {
-            "CONCLUÍDO"
+            tr("DONE")
         };
 
         let _ = writeln!(
             out,
             "================================================================================"
         );
-        let _ = writeln!(out, " RELATÓRIO FINAL — compact-runner ({status})");
+        let _ = writeln!(
+            out,
+            "{}",
+            trf!(" FINAL REPORT — compact-runner ({0})", status)
+        );
         let _ = writeln!(
             out,
             "================================================================================"
         );
         let _ = writeln!(
             out,
-            " Início:  {}  |  Fim: {}  |  Duração: {}",
-            self.started_at.strftime("%Y-%m-%d %H:%M:%S"),
-            self.finished_at.strftime("%Y-%m-%d %H:%M:%S"),
-            format_duration(self.total_duration_secs),
+            "{}",
+            trf!(
+                " Start:   {0}  |  End: {1}  |  Duration: {2}",
+                self.started_at.strftime("%Y-%m-%d %H:%M:%S"),
+                self.finished_at.strftime("%Y-%m-%d %H:%M:%S"),
+                format_duration(self.total_duration_secs),
+            )
         );
         let _ = writeln!(
             out,
-            " Admin:   {}  |  Pastas: {}/{}  |  Arquivos compactados: {}  |  Erros: {}",
-            if self.elevated { "Sim" } else { "Não" },
-            self.total_folders_completed(),
-            self.total_folders_planned(),
-            self.total_files_compressed(),
-            self.total_errors(),
+            "{}",
+            trf!(
+                " Admin:   {0}  |  Folders: {1}/{2}  |  Files compressed: {3}  |  Errors: {4}",
+                yes_no(self.elevated),
+                self.total_folders_completed(),
+                self.total_folders_planned(),
+                self.total_files_compressed(),
+                self.total_errors(),
+            )
         );
         let _ = writeln!(
             out,
-            " Total:   {} -> {}  |  ESPAÇO SALVO: {} ({:.2}x)",
-            format_bytes(self.total_original_bytes()),
-            format_bytes(self.total_compressed_bytes()),
-            format_bytes(self.total_saved_bytes()),
-            self.overall_ratio(),
+            "{}",
+            trf!(
+                " Total:   {0} -> {1}  |  SPACE SAVED: {2} ({3}x)",
+                format_bytes(self.total_original_bytes()),
+                format_bytes(self.total_compressed_bytes()),
+                format_bytes(self.total_saved_bytes()),
+                format!("{:.2}", self.overall_ratio()),
+            )
         );
         let _ = writeln!(
             out,
@@ -212,7 +226,13 @@ impl FinalReport {
         let _ = writeln!(
             out,
             " {:<8} {:<10} {:<10} {:>12} {:>12} {:>14} {:>12}",
-            "DISCO", "ALGORITMO", "PASTAS", "ARQUIVOS", "SALVO (CMD)", "DELTA LIVRE", "TEMPO"
+            tr("DRIVE"),
+            tr("ALGORITHM"),
+            tr("FOLDERS"),
+            tr("FILES"),
+            tr("SAVED (CMD)"),
+            tr("FREE DELTA"),
+            tr("TIME")
         );
         let _ = writeln!(
             out,
@@ -223,8 +243,11 @@ impl FinalReport {
             if !d.available {
                 let _ = writeln!(
                     out,
-                    " {:<8} {:<10} {:<10} (unidade indisponível / não montada)",
-                    d.label, d.algorithm, "-"
+                    " {:<8} {:<10} {:<10} {}",
+                    d.label,
+                    d.algorithm,
+                    "-",
+                    tr("(drive unavailable / not mounted)")
                 );
                 continue;
             }
@@ -251,17 +274,20 @@ impl FinalReport {
                 out,
                 "--------------------------------------------------------------------------------"
             );
-            let _ = writeln!(out, " TOP PASTAS COM MAIOR ECONOMIA DE ESPAÇO:");
+            let _ = writeln!(out, "{}", tr(" TOP FOLDERS BY SPACE SAVED:"));
             for (idx, f) in top.iter().enumerate() {
                 let _ = writeln!(
                     out,
-                    "  {:>2}. {:<45} {:>12} ({:.2}x, {} arqs, {})",
+                    "  {:>2}. {:<45} {:>12} {}",
                     idx + 1,
                     f.path.display(),
                     format_bytes(f.saved_bytes),
-                    f.compression_ratio,
-                    f.files_compressed,
-                    format_duration(f.duration_secs),
+                    trf!(
+                        "({0}x, {1} files, {2})",
+                        format!("{:.2}", f.compression_ratio),
+                        f.files_compressed,
+                        format_duration(f.duration_secs),
+                    ),
                 );
             }
         }
@@ -280,13 +306,14 @@ impl FinalReport {
             .is_some_and(|e| e.eq_ignore_ascii_case("json"));
 
         let content = if is_json {
-            serde_json::to_string_pretty(self).context("Falha ao serializar relatório em JSON")?
+            serde_json::to_string_pretty(self)
+                .context(tr("Could not serialize the report as JSON"))?
         } else {
             self.format_plain_text()
         };
 
         fs::write(path, content)
-            .with_context(|| format!("Falha ao salvar relatório em {}", path.display()))
+            .with_context(|| trf!("Could not save the report to {0}", path.display()))
     }
 }
 
@@ -425,16 +452,23 @@ mod tests {
         let mut rep = report(vec![drive("C:", vec![folder("Jogos", 4096)]), offline]);
 
         let text = rep.format_plain_text();
-        assert!(text.contains("(CONCLUÍDO)"));
-        assert!(text.contains("Duração: 01:01:01"));
-        assert!(text.contains("Pastas: 1/1"));
+        assert!(text.contains("(DONE)"));
+        assert!(text.contains("Duration: 01:01:01"));
+        assert!(text.contains("Folders: 1/1"));
         assert!(text.contains("-2 KiB"), "{text}");
-        assert!(text.contains("(unidade indisponível / não montada)"));
-        assert!(text.contains("TOP PASTAS"));
+        assert!(text.contains("(drive unavailable / not mounted)"));
+        assert!(text.contains("TOP FOLDERS"));
         assert!(text.contains(r"C:\Jogos"));
 
         rep.cancelled = true;
-        assert!(rep.format_plain_text().contains("CANCELADO PELO USUÁRIO"));
+        assert!(rep.format_plain_text().contains("CANCELLED BY THE USER"));
+
+        let pt = crate::i18n::with_language(crate::i18n::Lang::PtBr, || rep.format_plain_text());
+        assert!(pt.contains("CANCELADO PELO USUÁRIO"), "{pt}");
+        assert!(
+            pt.contains("Duração: 01:01:01") && pt.contains("TOP PASTAS"),
+            "{pt}"
+        );
     }
 
     #[test]

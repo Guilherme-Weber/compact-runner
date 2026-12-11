@@ -1,22 +1,23 @@
-// `unsafe` fica restrito aos adaptadores Win32 (`platform`, `winhttp`) e ao hook de crash do fuzz.
+// `unsafe` is limited to the Win32 adapters (`platform`, `winhttp`) and the fuzz crash hook.
 #![deny(unsafe_code)]
 
 mod cli;
 mod config;
 mod discovery;
-/// Alvos do `cargo fuzz` (fora do binário publicado).
+/// `cargo fuzz` targets (not in the published binary).
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz_api;
+mod i18n;
 mod parser;
-#[expect(unsafe_code, reason = "adaptadores Win32 (FFI)")]
+#[expect(unsafe_code, reason = "Win32 adapters (FFI)")]
 mod platform;
 mod report;
 mod runner;
 mod tui;
 mod update;
 #[cfg(windows)]
-#[expect(unsafe_code, reason = "transporte WinHTTP (FFI)")]
+#[expect(unsafe_code, reason = "WinHTTP transport (FFI)")]
 mod winhttp;
 
 use std::io::IsTerminal;
@@ -31,6 +32,7 @@ use jiff::ZonedDateTime;
 use crate::cli::{CliArgs, LaunchMode};
 use crate::config::{AppConfig, DEFAULT_CONFIG_FILENAME, exe_config_path};
 use crate::discovery::{DrivePlan, PlanRequest, RunMode, plan_run};
+use crate::i18n::{tr, trf, yes_no};
 use crate::platform::{
     ChildJobObject, ensure_elevated, harden_dll_search, install_console_ctrl_handler,
     reset_console_stop, wait_console_stop,
@@ -47,6 +49,9 @@ pub async fn run() -> Result<ExitCode> {
     update::remove_stale_old();
 
     let args = CliArgs::parse();
+    // Before the configuration is read, so its errors already follow the choice: the flag, or
+    // the Windows display language (the config file's `language` is applied right after).
+    i18n::set(args.language.unwrap_or_default().resolve());
 
     if args.init_config {
         let target = args
@@ -54,11 +59,17 @@ pub async fn run() -> Result<ExitCode> {
             .or_else(exe_config_path)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILENAME));
         AppConfig::write_default_file(&target)?;
-        println!("Configuração padrão criada em: {}", target.display());
+        println!(
+            "{}",
+            trf!("Default configuration written to: {0}", target.display())
+        );
         return Ok(ExitCode::SUCCESS);
     }
 
     let (mut cfg, cfg_source) = AppConfig::load(args.config.as_deref())?;
+    if args.language.is_none() {
+        i18n::set(cfg.language.resolve());
+    }
     if args.compact_os {
         cfg.use_compact_os_for_windows = true;
     }
@@ -67,16 +78,22 @@ pub async fn run() -> Result<ExitCode> {
     let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
 
     let (plans, use_plain, mut session) = match args.resolve_launch_mode(interactive_tty) {
-        LaunchMode::InitConfig => unreachable!("tratado acima"),
+        LaunchMode::InitConfig => unreachable!("handled above"),
         LaunchMode::DryRun => {
             let plans = plan_run(plan_request_from_args(&args), &cfg)?;
             print_dry_run(&plans, cfg_source.as_deref(), elevated);
             return Ok(ExitCode::SUCCESS);
         }
         LaunchMode::NonInteractiveError => {
-            eprintln!("error: stdin/stdout não é um terminal interativo para exibir o menu");
             eprintln!(
-                "hint: passe --run-all --no-tui ou --uncompact-excluded --no-tui para execução automatizada"
+                "{}",
+                tr("error: stdin/stdout is not an interactive terminal for the menu")
+            );
+            eprintln!(
+                "{}",
+                tr(
+                    "hint: pass --run-all --no-tui or --uncompact-excluded --no-tui for unattended runs"
+                )
             );
             return Ok(ExitCode::from(2));
         }
@@ -125,7 +142,7 @@ pub async fn run() -> Result<ExitCode> {
                 ),
                 MenuOutcome::RestartForUpdate(pending) => {
                     session.close().await;
-                    println!("Atualização concluída — reiniciando compact-runner...");
+                    println!("{}", tr("Update finished — restarting compact-runner..."));
                     let status = pending.relaunch()?;
                     let code = u8::try_from(status.code().unwrap_or(0)).unwrap_or(1);
                     return Ok(ExitCode::from(code));
@@ -150,7 +167,7 @@ pub async fn run() -> Result<ExitCode> {
         if let Some(s) = session.take() {
             s.close().await;
         }
-        bail!("Nenhum disco ou pasta selecionado para execução.");
+        bail!("{}", tr("No drive or folder selected to run."));
     }
 
     let job = Arc::new(ChildJobObject::new()?);
@@ -169,7 +186,7 @@ pub async fn run() -> Result<ExitCode> {
 
     if let Some(export_path) = &args.export {
         report.export_to_file(export_path)?;
-        println!("Relatório exportado para: {}", export_path.display());
+        println!("{}", trf!("Report exported to: {0}", export_path.display()));
     }
 
     // Cancelled operations exit 130 (SIGINT convention) so chained scripts stop.
@@ -201,12 +218,21 @@ fn plan_request_from_args(args: &CliArgs) -> PlanRequest<'_> {
 
 fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elevated: bool) {
     println!("================================================================================");
-    println!(" DRY-RUN — compact-runner (nenhum arquivo será modificado)");
+    println!(
+        "{}",
+        tr(" DRY RUN — compact-runner (no file will be changed)")
+    );
     println!("================================================================================");
     println!(
-        " Config: {}  |  Admin: {}",
-        cfg_source.map_or_else(|| "padrão embutido".to_owned(), |p| p.display().to_string()),
-        if elevated { "Sim" } else { "Não" },
+        "{}",
+        trf!(
+            " Config: {0}  |  Admin: {1}",
+            cfg_source.map_or_else(
+                || tr("built-in default").to_owned(),
+                |p| p.display().to_string()
+            ),
+            yes_no(elevated),
+        )
     );
 
     let mut total_folders = 0usize;
@@ -214,55 +240,72 @@ fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elev
         println!();
         if !plan.available {
             println!(
-                "Disco {} [{}] — INDISPONÍVEL / NÃO MONTADO",
-                plan.label, plan.mode
+                "{}",
+                trf!(
+                    "Drive {0} [{1}] — UNAVAILABLE / NOT MOUNTED",
+                    plan.label,
+                    plan.mode
+                )
             );
             continue;
         }
         total_folders += plan.tasks.len();
         let space_info = plan.initial_space.map_or_else(
-            || "espaço desconhecido".to_owned(),
+            || tr("unknown space").to_owned(),
             |s| {
-                format!(
-                    "livre {} / total {}",
+                trf!(
+                    "free {0} / total {1}",
                     format_bytes(s.free_bytes),
                     format_bytes(s.total_bytes)
                 )
             },
         );
         let action_verb = match plan.mode {
-            RunMode::Compress(_) => "para compactar",
-            RunMode::Uncompress => "para descompactar",
+            RunMode::Compress(_) => tr("to compress"),
+            RunMode::Uncompress => tr("to uncompress"),
         };
 
         println!(
-            "Disco {} [{}] ({}) — {} pasta(s) {action_verb}",
-            plan.label,
-            plan.mode,
-            space_info,
-            plan.tasks.len()
+            "{}",
+            trf!(
+                "Drive {0} [{1}] ({2}) — {3} folder(s) {4}",
+                plan.label,
+                plan.mode,
+                space_info,
+                plan.tasks.len(),
+                action_verb
+            )
         );
         for warning in &plan.warnings {
-            println!("  AVISO: {warning}");
+            println!("{}", trf!("  WARNING: {0}", warning));
         }
         if !plan.skipped_excluded.is_empty() {
-            println!("  Excluídas: {}", plan.skipped_excluded.join(", "));
+            println!(
+                "{}",
+                trf!("  Excluded: {0}", plan.skipped_excluded.join(", "))
+            );
         }
         if !plan.skipped_reparse.is_empty() {
             println!(
-                "  Junctions/Symlinks ignorados: {}",
-                plan.skipped_reparse.join(", ")
+                "{}",
+                trf!(
+                    "  Junctions/symlinks skipped: {0}",
+                    plan.skipped_reparse.join(", ")
+                )
             );
         }
         if !plan.skipped_inaccessible.is_empty() {
             println!(
-                "  Inacessíveis ({}): {}",
-                plan.skipped_inaccessible.len(),
-                plan.skipped_inaccessible
-                    .iter()
-                    .map(|(n, _)| n.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "{}",
+                trf!(
+                    "  Inaccessible ({0}): {1}",
+                    plan.skipped_inaccessible.len(),
+                    plan.skipped_inaccessible
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             );
         }
         for (i, task) in plan.tasks.iter().enumerate() {
@@ -272,8 +315,12 @@ fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elev
 
     println!();
     println!(
-        "Total planejado: {total_folders} pasta(s) em {} disco(s) em paralelo.",
-        plans.len()
+        "{}",
+        trf!(
+            "Planned: {0} folder(s) on {1} drive(s) in parallel.",
+            total_folders,
+            plans.len()
+        )
     );
     println!("================================================================================");
 }
@@ -284,18 +331,25 @@ async fn run_plain(
     job: &Arc<ChildJobObject>,
 ) -> FinalReport {
     println!(
-        "[{}] Iniciando compactação paralela em {} disco(s) (Admin: {})...",
-        ZonedDateTime::now().strftime("%H:%M:%S"),
-        plans.len(),
-        if elevated { "Sim" } else { "Não" },
+        "{}",
+        trf!(
+            "[{0}] Starting parallel compression on {1} drive(s) (Admin: {2})...",
+            ZonedDateTime::now().strftime("%H:%M:%S"),
+            plans.len(),
+            yes_no(elevated),
+        )
     );
 
     for plan in &plans {
         for warning in &plan.warnings {
             eprintln!(
-                "[{}] AVISO [{}] {warning}",
-                ZonedDateTime::now().strftime("%H:%M:%S"),
-                plan.label
+                "{}",
+                trf!(
+                    "[{0}] WARNING [{1}] {2}",
+                    ZonedDateTime::now().strftime("%H:%M:%S"),
+                    plan.label,
+                    warning
+                )
             );
         }
     }
@@ -316,12 +370,12 @@ async fn run_plain(
         tokio::select! {
             _ = &mut ctrl_c, if ctrl_c_armed => {
                 ctrl_c_armed = false;
-                println!("[{}] Ctrl+C recebido — cancelando processos compact.exe...", ZonedDateTime::now().strftime("%H:%M:%S"));
+                println!("{}", trf!("[{0}] Ctrl+C received — cancelling compact.exe processes...", ZonedDateTime::now().strftime("%H:%M:%S")));
                 run.cancel();
             }
 
             _ = wait_console_stop(), if !run.is_cancelled() => {
-                println!("[{}] Sinal de encerramento recebido — cancelando processos compact.exe...", ZonedDateTime::now().strftime("%H:%M:%S"));
+                println!("{}", trf!("[{0}] Shutdown signal received — cancelling compact.exe processes...", ZonedDateTime::now().strftime("%H:%M:%S")));
                 run.cancel();
             }
 
@@ -346,52 +400,76 @@ fn print_plain_event(ev: &RunnerEvent) {
     let now = ZonedDateTime::now().strftime("%H:%M:%S");
     match ev {
         RunnerEvent::FolderStarted { path, .. } => {
-            println!("[{now}] >> Compactando: {path}");
+            println!("{}", trf!("[{0}] >> Compressing: {1}", now, path));
         }
         RunnerEvent::FolderFinished { report, .. } => match &report.status {
             FolderStatus::Completed => {
                 println!(
-                    "[{now}] OK [{}] {} — {} salvos ({:.2}x, {} arqs, {} erros, {})",
-                    report.drive_label,
-                    report.folder_name,
-                    format_bytes(report.saved_bytes),
-                    report.compression_ratio,
-                    report.files_compressed,
-                    report.error_count,
-                    format_duration(report.duration_secs),
+                    "{}",
+                    trf!(
+                        "[{0}] OK [{1}] {2} — {3} saved ({4}x, {5} files, {6} errors, {7})",
+                        now,
+                        report.drive_label,
+                        report.folder_name,
+                        format_bytes(report.saved_bytes),
+                        format!("{:.2}", report.compression_ratio),
+                        report.files_compressed,
+                        report.error_count,
+                        format_duration(report.duration_secs),
+                    )
                 );
             }
             FolderStatus::Failed(reason) => {
                 eprintln!(
-                    "[{now}] ERRO [{}] {} — {}",
-                    report.drive_label, report.folder_name, reason
+                    "{}",
+                    trf!(
+                        "[{0}] ERROR [{1}] {2} — {3}",
+                        now,
+                        report.drive_label,
+                        report.folder_name,
+                        reason
+                    )
                 );
             }
             FolderStatus::Cancelled => {
                 println!(
-                    "[{now}] CANCELADO [{}] {} ({} salvos)",
-                    report.drive_label,
-                    report.folder_name,
-                    format_bytes(report.saved_bytes),
+                    "{}",
+                    trf!(
+                        "[{0}] CANCELLED [{1}] {2} ({3} saved)",
+                        now,
+                        report.drive_label,
+                        report.folder_name,
+                        format_bytes(report.saved_bytes),
+                    )
                 );
             }
         },
         RunnerEvent::DriveFinished { report, .. } => {
             if report.available {
                 println!(
-                    "[{now}] == [{}] Concluído: {}/{} pastas | {} salvos | {}",
-                    report.label,
-                    report.folders_completed,
-                    report.folders_planned,
-                    format_bytes(report.saved_bytes),
-                    format_duration(report.duration_secs),
+                    "{}",
+                    trf!(
+                        "[{0}] == [{1}] Done: {2}/{3} folders | {4} saved | {5}",
+                        now,
+                        report.label,
+                        report.folders_completed,
+                        report.folders_planned,
+                        format_bytes(report.saved_bytes),
+                        format_duration(report.duration_secs),
+                    )
                 );
             } else {
-                println!("[{now}] -- [{}] Unidade indisponível", report.label);
+                println!(
+                    "{}",
+                    trf!("[{0}] -- [{1}] Drive unavailable", now, report.label)
+                );
             }
         }
         RunnerEvent::Warning { message, .. } => {
-            eprintln!("[{now}] AVISO {}", crate::report::printable(message));
+            eprintln!(
+                "{}",
+                trf!("[{0}] WARNING {1}", now, crate::report::printable(message))
+            );
         }
         RunnerEvent::DriveStarted { .. }
         | RunnerEvent::FolderDirCount { .. }

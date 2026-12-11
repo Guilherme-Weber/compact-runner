@@ -31,6 +31,10 @@ Rules that used to live in comments are checks now. When one of them fails, the 
 
 Each authorized call site has an `#[expect(clippy::disallowed_methods, reason = ...)]`. `expect` (not `allow`) also fails when the call is removed and the exception becomes stale.
 
+## Interface text (English and pt-BR)
+
+Visible text is written in English and wrapped in `tr("...")` (plain) or `trf!("... {0} ...", arg)` (with positional placeholders); the English text is the key into the `PT_BR` table in `src/i18n.rs`. Tests in that module scan `src/` and fail when a marked text has no pt-BR entry, when an entry is no longer used, or when the two sides have different placeholders. Tests run in English by default; `i18n::with_language(Lang::PtBr, ...)` switches one test thread. Raw `compact.exe` output, the status tags (`RUN`, `DONE`, `[OK]`...), CLI help and JSON keys are not translated.
+
 ## Fuzzing
 
 Every parser of external data is a `cargo-fuzz` target (libFuzzer with AddressSanitizer). The invariants live in `src/fuzz_api.rs`.
@@ -68,7 +72,7 @@ pwsh -File scripts/regression.ps1 -Baseline v0.1.3
 
 ## Screenshots
 
-`docs/images/run.png` and `docs/images/menu.png` are generated from test fixtures, never from the local machine:
+`docs/images/run.png` and `docs/images/menu.png` (English, used by `README.md`) and their `.pt-BR.png` versions (used by `README.pt-BR.md`) are generated from test fixtures, never from the local machine:
 
 ```powershell
 pwsh -File scripts/screenshots.ps1
