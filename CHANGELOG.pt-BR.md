@@ -20,6 +20,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Hook `.githooks/pre-commit` versionado (ativar com `git config core.hooksPath .githooks`):
   recusa arquivos de texto preparados com caracteres de controle, a mesma checagem da CI.
 - Resumo de cobertura de testes na CI (`cargo llvm-cov`, no resumo do job; sem meta fixa).
+- Testes de propriedade (`proptest`) para chaves de caminho e regras de pasta, números
+  localizados, versões, limpeza de texto, marcadores e a janela do campo de pasta do menu.
 
 ### Alterado
 
@@ -33,6 +35,9 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 ### Corrigido
 
 - O aviso de falta de privilégio de administrador segue o idioma escolhido (ficava em português).
+- Um espaço no fim do nome de uma pasta num caminho da configuração (`C:\Programs \Foo`) não
+  impede mais a regra ou a exclusão de casar com a pasta real; o Windows descarta esses espaços.
+  Achado pelos novos testes de propriedade.
 
 ## [0.1.5] - 2026-12-10
 

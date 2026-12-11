@@ -410,3 +410,39 @@ b.txt [OK]
         assert_eq!(acc.error_count, 3);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::parse_localized_u64;
+
+    /// `n` with a thousands separator every three digits (`1.048.576`, `1,048,576`, NBSP).
+    fn grouped(n: u64, sep: char) -> String {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, ch) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(sep);
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    proptest! {
+        #[test]
+        fn localized_numbers_read_back_in_any_locale(
+            n in any::<u64>(),
+            sep in prop::sample::select(vec!['.', ',', '\u{a0}', '_']),
+        ) {
+            prop_assert_eq!(parse_localized_u64(&grouped(n, sep)), Some(n));
+            prop_assert_eq!(parse_localized_u64(&format!(" {} ", grouped(n, sep))), Some(n));
+        }
+
+        #[test]
+        fn a_letter_makes_the_token_invalid(n in any::<u64>(), letter in "[a-zA-Z]") {
+            prop_assert_eq!(parse_localized_u64(&format!("{n}{letter}")), None);
+        }
+    }
+}

@@ -689,3 +689,28 @@ mod tests {
         assert!(!st.input_dir_exists());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::sanitize_pasted_path;
+
+    proptest! {
+        #[test]
+        fn pasted_text_never_keeps_line_breaks_or_control_characters(raw in any::<String>()) {
+            let clean = sanitize_pasted_path(&raw);
+            prop_assert!(!clean.chars().any(char::is_control));
+        }
+
+        #[test]
+        fn quoted_and_padded_paths_come_back_clean(
+            path in "[A-Za-z]:\\\\[A-Za-z0-9 _.-]{0,20}[A-Za-z0-9_]",
+            quote in prop::sample::select(vec!["", "\"", "'"]),
+            pad in prop::sample::select(vec!["", " ", "\r\n", "\n", "\t"]),
+        ) {
+            let pasted = format!("{pad}{quote}{path}{quote}{pad}");
+            prop_assert_eq!(sanitize_pasted_path(&pasted), path);
+        }
+    }
+}

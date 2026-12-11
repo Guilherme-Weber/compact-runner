@@ -523,3 +523,25 @@ mod tests {
         crate::tui::shots::write_shot(name, terminal.backend().buffer());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+    use ratatui::text::Span;
+
+    use super::visible_input_window;
+
+    proptest! {
+        #[test]
+        fn input_window_fits_and_keeps_the_cursor_visible(
+            input in "[a-zA-Z0-9 :\\\\.\u{4e00}-\u{4e20}\u{e9}]{0,80}",
+            cursor in 0usize..100,
+            max_cells in 1usize..60,
+        ) {
+            let (shown, cursor_col) = visible_input_window(&input, cursor, max_cells);
+            prop_assert!(Span::raw(shown.as_str()).width() <= max_cells);
+            prop_assert!(usize::from(cursor_col) <= max_cells.saturating_sub(1).max(1));
+            prop_assert!(input.contains(shown.as_str()));
+        }
+    }
+}

@@ -906,3 +906,34 @@ mod tests {
         assert!(parse("pt").is_err());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::fill;
+
+    proptest! {
+        #[test]
+        fn text_without_braces_is_unchanged(text in "[^{}]*", arg in any::<u32>()) {
+            prop_assert_eq!(fill(&text, &[&arg]), text);
+        }
+
+        #[test]
+        fn placeholders_are_replaced_in_any_order(
+            before in "[^{}]{0,8}",
+            middle in "[^{}]{0,8}",
+            a in any::<i64>(),
+            b in "[^{}]{0,8}",
+        ) {
+            let out = fill(&format!("{before}{{1}}{middle}{{0}}"), &[&a, &b]);
+            prop_assert_eq!(out, format!("{before}{b}{middle}{a}"));
+        }
+
+        #[test]
+        fn unknown_placeholders_are_kept(text in "[^{}]{0,8}", index in 1usize..50) {
+            let template = format!("{text}{{{index}}}");
+            prop_assert_eq!(fill(&template, &[&"only"]), template);
+        }
+    }
+}

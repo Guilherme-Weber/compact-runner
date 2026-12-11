@@ -530,3 +530,41 @@ mod tests {
         assert_eq!(printable("Ação 100%"), "Ação 100%");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::borrow::Cow;
+
+    use proptest::prelude::*;
+
+    use super::{format_duration, free_space_delta, printable};
+
+    proptest! {
+        #[test]
+        fn printable_never_returns_control_characters(text in any::<String>()) {
+            let out = printable(&text);
+            prop_assert!(!out.chars().any(char::is_control));
+            prop_assert_eq!(out.chars().count(), text.chars().count());
+            if !text.chars().any(char::is_control) {
+                prop_assert!(matches!(out, Cow::Borrowed(_)));
+                prop_assert_eq!(out.as_ref(), text.as_str());
+            }
+        }
+
+        #[test]
+        fn free_space_delta_is_the_clamped_difference(before in any::<u64>(), after in any::<u64>()) {
+            let exact = i128::from(after) - i128::from(before);
+            let clamped = exact.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+            prop_assert_eq!(i128::from(free_space_delta(before, after)), clamped);
+        }
+
+        #[test]
+        fn format_duration_reads_back_as_whole_seconds(secs in 0u64..(100 * 3600), frac in 0.0f64..1.0) {
+            let text = format_duration(secs as f64 + frac);
+            let parts: Vec<u64> = text.split(':').map(|p| p.parse().unwrap()).collect();
+            let total = parts.iter().fold(0, |acc, p| acc * 60 + p);
+            prop_assert_eq!(total, secs);
+            prop_assert_eq!(parts.len(), if secs >= 3600 { 3 } else { 2 });
+        }
+    }
+}
