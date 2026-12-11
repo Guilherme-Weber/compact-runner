@@ -16,6 +16,7 @@ The same checks run in CI on every push and pull request (`ci.yml`), plus once a
 
 - **Tests** cover planning (with a fake file system), the `compact.exe` output parser, the runner (real child processes, cancellation driven by events), report export, the updater (ZIP, digest, atomic swap with rollback), and TUI rendering through `ratatui`'s `TestBackend`. They run in a regular terminal: the `requireAdministrator` manifest applies only to the binary (`[[bin]] test = false`).
 - **`cargo audit`** fails on any advisory, including yanked and unmaintained crates (`[output] deny = ["warnings"]` in `.cargo/audit.toml`). There is no allowlist.
+- **Control characters:** the versioned [`.githooks/pre-commit`](../.githooks/pre-commit) rejects a commit whose staged `.rs`, `.md`, `.ps1`, `.toml`, `.json`, `.yml` or `.txt` files contain control characters other than tab and line ends, which is what a backslash turns into when an edit goes through a shell (`C:\temp` becomes a TAB). Enable it once per clone with `git config core.hooksPath .githooks`. CI runs the same check for clones without the hook. A fuzz seed that needs control characters goes in a `.bin` file.
 
 ## Architecture rules enforced by the compiler
 

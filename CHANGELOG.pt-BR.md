@@ -17,6 +17,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Testes que falham quando um texto marcado fica sem tradução pt-BR, quando uma tradução deixa de
   ser usada ou quando os marcadores `{0}` diferem entre os idiomas.
 - Capturas `docs/images/*.pt-BR.png` para o `README.pt-BR.md`.
+- Hook `.githooks/pre-commit` versionado (ativar com `git config core.hooksPath .githooks`):
+  recusa arquivos de texto preparados com caracteres de controle, a mesma checagem da CI.
 
 ### Alterado
 
