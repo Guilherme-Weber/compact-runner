@@ -45,5 +45,5 @@ CI runs the same checks, plus coverage, the release package build and the contro
 ## Commits and pull requests
 
 - [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary` with `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci` or `chore`; imperative summary, no final period. The body says why, and what was checked.
-- One logical change per commit, on a branch; open a pull request against `main`. CI must be green before it is merged with a merge commit.
+- One logical change per commit, on a branch; open a pull request against `main`. A ruleset enforces it: `main` takes changes only through a pull request whose CI (`check`) is green, merged with a merge commit.
 - `main` cannot be force pushed or deleted, and release tags (`v*`) are immutable.
