@@ -1,6 +1,6 @@
 # Architecture
 
-`compact-runner` is a single Rust binary (`src/main.rs` calls `compact_runner::run()`). The library is split so that planning, parsing, and rendering are pure and testable, and every Windows API call goes through two small adapter modules.
+`compact-runner` is a single Rust binary (`src/main.rs` calls `compact_runner::run()`). The library is split so that planning, parsing, and rendering are pure and testable, and every Windows API call goes through two small adapter modules. The reasons behind the main choices (one worker per drive, the Job Object, the System32 path, the strict configuration) are in the [architecture decision records](adr/README.md).
 
 ## Modules
 

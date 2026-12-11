@@ -20,6 +20,9 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Hook `.githooks/pre-commit` versionado (ativar com `git config core.hooksPath .githooks`):
   recusa arquivos de texto preparados com caracteres de controle, a mesma checagem da CI.
 - Resumo de cobertura de testes na CI (`cargo llvm-cov`, no resumo do job; sem meta fixa).
+- Registros de decisões de arquitetura em `docs/adr/` (em inglês) para as principais escolhas já
+  feitas (um worker por disco, Job Object, caminho do System32, configuração estrita, `jiff`,
+  chaves de tradução).
 - Cooldown de dependências: `cargo update` e `cargo add` ignoram versões publicadas há menos de
   7 dias (`global-min-publish-age` em `.cargo/config.toml`).
 - `CONTRIBUTING.md` (em inglês): preparação, checagens antes do commit, regras de uma mudança,

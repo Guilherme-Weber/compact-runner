@@ -39,6 +39,7 @@ CI runs the same checks, plus coverage, the release package build and the contro
 - **Documentation in the same commit.** A behavior change updates `README.md`, `README.pt-BR.md` and the file in `docs/` that owns the topic.
 - **Changelog in both languages.** Add the entry under `[Unreleased]` in `CHANGELOG.md` and under `[Não lançado]` in `CHANGELOG.pt-BR.md`, written for users.
 - **Dependencies.** Only versions published at least 7 days ago: `cargo update` enforces it through `.cargo/config.toml`. Update one package at a time (`cargo update -p <crate>`) and check the `Cargo.lock` diff. `cargo audit` allows no warning (yanked, unmaintained or unsound crates fail).
+- **Decisions on record.** A change that goes against an [architecture decision record](docs/adr/README.md) needs its trigger to have fired and a new record that supersedes the old one; an accepted record is not edited.
 - **English in the repository.** Code, comments, commit messages and docs are in American English; user-facing text also has its pt-BR version.
 
 ## Commits and pull requests
