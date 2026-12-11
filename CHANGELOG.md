@@ -17,6 +17,8 @@ All notable changes to the project. The format is based on
 - Tests that fail when a marked text has no pt-BR translation, when a translation is no longer
   used, or when the `{0}` placeholders differ between the languages.
 - `docs/images/*.pt-BR.png` screenshots for `README.pt-BR.md`.
+- Versioned `.githooks/pre-commit` (enable with `git config core.hooksPath .githooks`): rejects
+  staged text files with control characters, the same check CI runs.
 
 ### Changed
 

@@ -57,6 +57,8 @@ jobs:
         run: |
           cargo audit
           cargo audit -f fuzz/Cargo.lock
+      # Same check as .githooks/pre-commit, for clones without the hook. git grep exits 1 when
+      # nothing matches (fine) and 2+ on error (fails the step).
       - name: No control characters in text files
         shell: bash
         run: |
