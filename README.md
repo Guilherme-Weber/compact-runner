@@ -135,6 +135,7 @@ See [docs/configuration.md](docs/configuration.md) for every key, the exclusion 
 | --- | --- |
 | [docs/configuration.md](docs/configuration.md) | `compact-runner.toml` schema, defaults, exclusions, `[[folders]]` rules, start menu, and TUI keys |
 | [docs/architecture.md](docs/architecture.md) | Planning, per-drive runners, Job Object, TUI session, auto-updater, and the security model |
+| [docs/adr/](docs/adr/README.md) | Architecture decision records: why each major choice was made and when to reopen it |
 | [docs/development.md](docs/development.md) | Build, tests, fuzzing, regression script, architecture lints, screenshots, and release flow |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Setup, checks before a commit, rules for a change, commits and pull requests |
 | [SECURITY.md](SECURITY.md) | Supported versions, scope, and private vulnerability reporting |

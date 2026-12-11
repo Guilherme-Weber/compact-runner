@@ -135,6 +135,7 @@ Todas as chaves, as regras de exclusão e como regras `[[folders]]` aninhadas di
 | --- | --- |
 | [docs/configuration.md](docs/configuration.md) | Esquema do `compact-runner.toml`, padrões, exclusões, regras `[[folders]]`, menu inicial e teclas da TUI |
 | [docs/architecture.md](docs/architecture.md) | Planejamento, execução por disco, Job Object, sessão da TUI, auto-updater e modelo de segurança |
+| [docs/adr/](docs/adr/README.md) | Registros de decisões de arquitetura: o motivo de cada escolha e quando reabrir (em inglês) |
 | [docs/development.md](docs/development.md) | Compilação, testes, fuzzing, script de regressão, regras de arquitetura, capturas e fluxo de release |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Como contribuir: preparação, checagens, regras de uma mudança, commits e PRs (em inglês) |
 | [SECURITY.md](SECURITY.md) | Versões suportadas, escopo e reporte privado de vulnerabilidades |
