@@ -1,27 +1,26 @@
-# Política de segurança
+# Security policy
 
-O `compact-runner` executa `compact.exe` como administrador no Windows (manifesto UAC
-`requireAdministrator`). Falhas que permitam escalonamento indevido de privilégios, carregamento
-indevido de DLLs, adulteração da atualização automática ou execução fora do escopo configurado são
-tratadas com prioridade.
+`compact-runner` runs `compact.exe` as administrator on Windows (UAC manifest
+`requireAdministrator`). Flaws that allow privilege escalation, unexpected DLL loading, tampering
+with the automatic update, or running outside the configured scope are handled first.
 
-## Versões suportadas
+## Supported versions
 
-Somente a versão mais recente publicada em
-[releases](https://github.com/Guilherme-Weber/compact-runner/releases) recebe correções.
+Only the latest version published in
+[releases](https://github.com/Guilherme-Weber/compact-runner/releases) receives fixes.
 
-## Como reportar
+## Reporting a vulnerability
 
-Não abra uma issue pública. Use o reporte privado do GitHub: aba **Security** do repositório,
-botão **Report a vulnerability**. Inclua a versão (`compact-runner --version`), a versão do
-Windows, os passos para reproduzir e o impacto observado.
+Do not open a public issue. Use GitHub private reporting: the repository's **Security** tab,
+**Report a vulnerability** button. Include the version (`compact-runner --version`), the Windows
+version, the steps to reproduce and the impact you observed.
 
-O recebimento é confirmado em até 7 dias. A correção é publicada numa nova versão, com crédito a
-quem reportou, se desejado, depois que a correção estiver disponível.
+Receipt is confirmed within 7 days. The fix ships in a new version, crediting the reporter if
+they wish, once the fix is available.
 
-## Escopo
+## Scope
 
-- O executável `compact-runner.exe`, o mecanismo de atualização automática (`src/update.rs`) e os
-  scripts em `scripts/`.
-- Fora do escopo: comportamento interno do `compact.exe` ou do sistema de arquivos NTFS do Windows,
-  e ações que já exigem privilégios de administrador.
+- The `compact-runner.exe` executable, the automatic update mechanism (`src/update.rs`) and the
+  scripts in `scripts/`.
+- Out of scope: internal behavior of `compact.exe` or of the Windows NTFS file system, and
+  actions that already require administrator rights.

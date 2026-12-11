@@ -1,21 +1,22 @@
 <#
 .SYNOPSIS
-    Compila o binario de release portatil e empacota o ZIP deterministico com SHA-256.
+    Builds the portable release binary and packages the deterministic ZIP with its SHA-256.
 
 .DESCRIPTION
-    Compila `compact-runner.exe` em release com CRT estatico e `--remap-path-prefix` (sem vazar
-    caminhos locais), valida o manifesto UAC `requireAdministrator`, ausencia de `vcruntime140.dll`
-    e saida de `--version`, copia `compact-runner.exe` para a raiz e gera:
-      - dist\compact-runner-<versao>-win64.zip
-      - dist\compact-runner-<versao>-win64.zip.sha256
-      - dist\notes.md (extraido da secao correspondente do CHANGELOG.md)
+    Builds `compact-runner.exe` in release with the static CRT and `--remap-path-prefix` (no local
+    paths leak), checks the UAC `requireAdministrator` manifest, the absence of `vcruntime140.dll`
+    and the `--version` output, copies `compact-runner.exe` to the root and writes:
+      - dist\compact-runner-<version>-win64.zip
+      - dist\compact-runner-<version>-win64.zip.sha256
+      - dist\notes.md (taken from the matching CHANGELOG.md section, with a link to
+        CHANGELOG.pt-BR.md; both changelogs must have the section)
 
 .EXAMPLE
     .\scripts\package.ps1
     .\scripts\package.ps1 -RequireNotes
 #>
 #Requires -Version 7.0
-# Windows PowerShell 5.1 le o .ps1 e grava o notes.md em ANSI: acentos do CHANGELOG quebram.
+# Windows PowerShell 5.1 reads the .ps1 and writes notes.md as ANSI: non-ASCII text breaks.
 [CmdletBinding()]
 param(
     [switch]$NoBuild,
@@ -28,7 +29,7 @@ Set-Location $root
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
-if (-not $version) { throw 'versao nao encontrada no Cargo.toml' }
+if (-not $version) { throw 'version not found in Cargo.toml' }
 
 $profileDir = [Environment]::GetFolderPath('UserProfile')
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $profileDir '.cargo' }
@@ -37,29 +38,29 @@ if (-not $NoBuild) {
     $r1 = "--remap-path-prefix=$profileDir=~"
     $r2 = "--remap-path-prefix=$cargoHome=cargo"
     $r3 = "--remap-path-prefix=$root=compact-runner"
-    # --config soma ao rustflags de .cargo/config.toml (+crt-static), sem substitui-lo.
+    # --config adds to the rustflags in .cargo/config.toml (+crt-static) without replacing them.
     cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=['$r1','$r2','$r3']"
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build --release --locked falhou' }
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build --release --locked failed' }
 }
 
 $exePath = Join-Path $root 'target\release\compact-runner.exe'
-if (-not (Test-Path $exePath)) { throw "Binario nao encontrado em $exePath" }
+if (-not (Test-Path $exePath)) { throw "Binary not found at $exePath" }
 
-# Checagens de privacidade, CRT estatico e manifesto UAC
+# Privacy, static CRT and UAC manifest checks
 $exeText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exePath))
 foreach ($private in @($profileDir, $cargoHome, $root)) {
     if (-not $private) { continue }
     $found = [regex]::Matches($exeText, [regex]::Escape($private), 'IgnoreCase').Count
-    if ($found -gt 0) { throw "O executavel ainda referencia $private ($found vez(es))" }
+    if ($found -gt 0) { throw "The executable still references $private ($found time(s))" }
 }
 if ($exeText -match '(?i)vcruntime140\.dll') {
-    throw 'O executavel depende de vcruntime140.dll (sem +crt-static?)'
+    throw 'The executable depends on vcruntime140.dll (missing +crt-static?)'
 }
 if ($exeText -notmatch 'requireAdministrator') {
-    throw 'Manifesto UAC requireAdministrator nao encontrado no executavel'
+    throw 'UAC requireAdministrator manifest not found in the executable'
 }
 
-# --version nao precisa de elevacao: RunAsInvoker evita prompt do UAC em terminais comuns.
+# --version needs no elevation: RunAsInvoker avoids the UAC prompt in regular terminals.
 $savedCompat = $env:__COMPAT_LAYER
 $env:__COMPAT_LAYER = 'RunAsInvoker'
 try {
@@ -72,14 +73,14 @@ try {
     }
 }
 if ($reported -ne "compact-runner $version") {
-    throw "O executavel reportou '$reported', mas o Cargo.toml diz '$version'"
+    throw "The executable reported '$reported', but Cargo.toml says '$version'"
 }
 
-# Copia o .exe pronto para a raiz do projeto (git-ignored via *.exe)
+# Copies the finished .exe to the project root (git-ignored through *.exe)
 $rootExe = Join-Path $root 'compact-runner.exe'
 Copy-Item $exePath $rootExe -Force
 
-# Empacota versao portatil deterministica em dist/
+# Packages the deterministic portable version in dist/
 $name = "compact-runner-$version-win64"
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist $name
@@ -93,6 +94,7 @@ Copy-Item (Join-Path $root 'LICENSE') $stage
 Copy-Item (Join-Path $root 'README.md') $stage
 Copy-Item (Join-Path $root 'README.pt-BR.md') $stage
 Copy-Item (Join-Path $root 'CHANGELOG.md') $stage
+Copy-Item (Join-Path $root 'CHANGELOG.pt-BR.md') $stage
 Copy-Item (Join-Path $root 'SECURITY.md') $stage
 
 $gitTs = $null
@@ -129,43 +131,53 @@ try {
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")
 
-# Notas da release: secao "## [<versao>]" do CHANGELOG.md
+# Release notes: the "## [<version>]" section of CHANGELOG.md. CHANGELOG.pt-BR.md must have the
+# same section, so the Portuguese history never falls behind.
+function Get-ChangelogSection([string]$File) {
+    [regex]::Match(
+        (Get-Content (Join-Path $root $File) -Raw),
+        "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)"
+    )
+}
 $notes = Join-Path $dist 'notes.md'
 if (Test-Path $notes) { Remove-Item $notes -Force }
-$section = [regex]::Match(
-    (Get-Content (Join-Path $root 'CHANGELOG.md') -Raw),
-    "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)"
+$section = Get-ChangelogSection 'CHANGELOG.md'
+$missing = @(
+    if (-not $section.Success) { 'CHANGELOG.md' }
+    if (-not (Get-ChangelogSection 'CHANGELOG.pt-BR.md').Success) { 'CHANGELOG.pt-BR.md' }
 )
-if ($section.Success) {
+if (-not $missing) {
     $verify = @"
 
-## Instalacao e verificacao
+Notas em português: [CHANGELOG.pt-BR.md](https://github.com/Guilherme-Weber/compact-runner/blob/v$version/CHANGELOG.pt-BR.md).
 
-Extraia ``$name.zip`` em uma pasta de sua preferencia e execute ``.\compact-runner.exe`` (o
-executavel solicita elevacao via UAC automaticamente e le/cria o ``compact-runner.toml`` na
-mesma pasta).
+## Install and verify
 
-O executavel nao possui assinatura Authenticode: o Windows pode exibir o aviso do SmartScreen
-("Mais informacoes" > "Executar assim mesmo") e o UAC indica editor desconhecido. Confira a
-integridade do download antes de executar:
+Extract ``$name.zip`` to a folder of your choice and run ``.\compact-runner.exe`` (the
+executable requests elevation through UAC automatically and reads or creates
+``compact-runner.toml`` in the same folder).
+
+The executable has no Authenticode signature: Windows may show the SmartScreen warning
+("More info" > "Run anyway") and UAC shows an unknown publisher. Check the integrity of the
+download before running it:
 
 ``````powershell
-(Get-FileHash $name.zip -Algorithm SHA256).Hash   # igual ao $name.zip.sha256
+(Get-FileHash $name.zip -Algorithm SHA256).Hash   # same as $name.zip.sha256
 gh attestation verify $name.zip -R Guilherme-Weber/compact-runner
 ``````
 "@
     [IO.File]::WriteAllText($notes, $section.Groups[1].Value.Trim() + "`n" + $verify)
-    Write-Host "Notas: $notes"
+    Write-Host "Notes: $notes"
 } elseif ($RequireNotes) {
-    throw "CHANGELOG.md sem a secao [$version]"
+    throw "No [$version] section in: $($missing -join ', ')"
 } else {
-    Write-Warning "CHANGELOG.md sem a secao [$version]: sem notas da release"
+    Write-Warning "No [$version] section in: $($missing -join ', '): no release notes"
 }
 
 Remove-Item $stage -Recurse -Force
 
 $exeMb = [math]::Round((Get-Item $rootExe).Length / 1MB, 2)
 $zipMb = [math]::Round((Get-Item $zip).Length / 1MB, 2)
-Write-Host "Pronto: $rootExe ($exeMb MB)"
-Write-Host "Pacote: $zip ($zipMb MB)"
+Write-Host "Done: $rootExe ($exeMb MB)"
+Write-Host "Package: $zip ($zipMb MB)"
 Write-Host "SHA256: $hash"

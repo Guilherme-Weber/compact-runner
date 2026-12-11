@@ -1,6 +1,6 @@
-# cargo-fuzz precisa de nightly (sanitizer coverage do libFuzzer). Data fixa: o fuzz é
-# reproduzível e só muda de compilador por decisão explícita. O projeto principal segue no
-# toolchain estável do rust-toolchain.toml da raiz.
+# cargo-fuzz needs nightly (libFuzzer sanitizer coverage). Pinned date: fuzzing is reproducible
+# and changes compiler only by explicit decision. The main project stays on the stable
+# toolchain in the root rust-toolchain.toml.
 [toolchain]
 channel = "nightly-2026-12-10"
 profile = "minimal"

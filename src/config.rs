@@ -70,9 +70,9 @@ impl DriveConfig {
     }
 }
 
-/// Regra específica para uma pasta individual na configuração (`[[folders]]`).
+/// Rule for one specific folder in the configuration (`[[folders]]`).
 ///
-/// Vale para a pasta e todas as subpastas dela; entre regras aninhadas, a mais específica vence.
+/// Applies to the folder and all its subfolders; among nested rules the most specific wins.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FolderRule {
@@ -80,8 +80,8 @@ pub struct FolderRule {
     pub algorithm: Algorithm,
 }
 
-/// Chaves desconhecidas são rejeitadas (`deny_unknown_fields`): um erro de digitação como
-/// `exludes` não pode esvaziar as exclusões em silêncio e mandar `C:\Windows` para a fila.
+/// Unknown keys are rejected (`deny_unknown_fields`): a typo such as `exludes` cannot
+/// silently empty the exclusions and queue `C:\Windows`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(cfg.drives[0].normalized_letter().unwrap(), 'C');
         assert_eq!(cfg.drives[0].algorithm, Algorithm::Xpress4k);
         assert!(cfg.drives[0].excludes.iter().any(|e| e == "Windows"));
-        // Modding, Programs e SteamGames saem das exclusões e vão para LZX via [[folders]].
+        // Modding, Programs and SteamGames left the exclusions and use LZX through [[folders]].
         for name in ["Modding", "Programs", "SteamGames"] {
             assert!(!cfg.drives[0].excludes.iter().any(|e| e == name));
             assert_eq!(
@@ -410,12 +410,12 @@ mod tests {
             algorithm: Algorithm::Xpress8k,
         });
 
-        // Subpasta de C:\Programs herda o LZX da regra-pai (antes caía no XPRESS4K do disco).
+        // A subfolder of C:\Programs inherits LZX from the parent rule (it used to fall back to the drive's XPRESS4K).
         assert_eq!(
             cfg.algorithm_for_path(Path::new(r"C:\Programs\Sub\Mais")),
             Algorithm::Lzx
         );
-        // A regra mais específica vence, também para os descendentes dela.
+        // The most specific rule wins, for its descendants too.
         assert_eq!(
             cfg.algorithm_for_path(Path::new(r"c:/programs/leve/x/")),
             Algorithm::Xpress8k
@@ -424,7 +424,7 @@ mod tests {
             cfg.algorithm_for_path(Path::new(r"\\?\C:\Programs\Leve")),
             Algorithm::Xpress8k
         );
-        // Só casa em fronteira de componente: C:\Programs2 não está dentro de C:\Programs.
+        // Matches only on a component boundary: C:\Programs2 is not inside C:\Programs.
         assert_eq!(
             cfg.algorithm_for_path(Path::new(r"C:\Programs2")),
             Algorithm::Xpress4k
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_rejected_instead_of_silently_ignored() {
-        // `exludes` (erro de digitação) antes deixava as exclusões vazias e o C:\Windows na fila.
+        // `exludes` (a typo) used to leave the exclusions empty and C:\Windows queued.
         let typo =
             "[[drives]]\nletter = \"C\"\nalgorithm = \"XPRESS4K\"\nexludes = [\"Windows\"]\n";
         let err = toml::from_str::<AppConfig>(typo).unwrap_err().to_string();
@@ -472,7 +472,7 @@ mod tests {
         assert!(with_rule("E:").is_ok());
         assert!(with_rule(r"Jogos\Steam").is_err());
         assert!(with_rule(r"C:Jogos").is_err());
-        // Duplicata de C:\Programs (já presente no padrão), com outra grafia.
+        // Duplicate of C:\Programs (already in the defaults), spelled differently.
         assert!(with_rule(r"c:/programs/").is_err());
 
         for (repo, ok) in [

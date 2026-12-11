@@ -8,7 +8,7 @@ repository = "https://github.com/Guilherme-Weber/compact-runner"
 readme = "README.md"
 description = "Parallel per-drive NTFS compact.exe runner with Ratatui TUI and space-savings report"
 
-# Todos os testes unitarios vivem na lib; o binario principal embute manifesto UAC requireAdministrator.
+# All unit tests live in the lib; the main binary embeds the UAC requireAdministrator manifest.
 [[bin]]
 name = "compact-runner"
 path = "src/main.rs"
@@ -20,7 +20,7 @@ clap = { version = "4", features = ["derive"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures = "0.3"
 humansize = "2"
-# Só o necessário para a hora local: no Windows o fuso do sistema é mapeado para IANA pelo tzdb embutido.
+# Only what local time needs: on Windows the system time zone maps to IANA through the bundled tzdb.
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform"] }
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
@@ -55,8 +55,8 @@ windows = { version = "0.101", features = [
     "Win32_System_Threading",
 ] }
 
-# Política de lint (cargo clippy --all-targets --locked -- -D warnings).
-# `cfg(fuzzing)` é ligado pelo `cargo fuzz` (fuzz/): expõe `fuzz_api` só para os alvos.
+# Lint policy (cargo clippy --all-targets --locked -- -D warnings).
+# `cfg(fuzzing)` is set by `cargo fuzz` (fuzz/): exposes `fuzz_api` to the targets only.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
@@ -79,7 +79,7 @@ undocumented_unsafe_blocks = "warn"
 lto = true
 codegen-units = 1
 opt-level = 3
-# Unwind (não abort) para que o panic hook do ratatui sempre restaure o terminal.
+# Unwind (not abort) so the ratatui panic hook always restores the terminal.
 panic = "unwind"
 strip = true
 debug = "line-tables-only"

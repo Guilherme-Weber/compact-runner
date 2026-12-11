@@ -1,8 +1,8 @@
-# Saída de compilação
+# Build output
 /target/
 /dist/
 
-# Executáveis, logs e relatórios gerados
+# Generated executables, logs and reports
 *.exe
 *.pdb
 *.log
@@ -11,7 +11,7 @@ compact-report-*.txt
 report-*.txt
 report-*.json
 
-# Editores e sistema
+# Editors and OS
 .vscode/
 .idea/
 *.swp

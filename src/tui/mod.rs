@@ -26,7 +26,7 @@ pub use self::session::TerminalSession;
 use self::session::lower_code;
 use self::state::{ActiveView, AppState};
 
-/// Efeitos externos solicitados pelo controlador puro de teclado (testável sem terminal).
+/// External effects requested by the pure keyboard controller (testable without a terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UiEffect {
     CancelRun,
@@ -36,7 +36,7 @@ enum UiEffect {
     SaveReport,
 }
 
-/// Controlador puro de teclado: trata Caps Lock, escada do Esc e atalhos.
+/// Pure keyboard controller: handles Caps Lock, the Esc ladder and shortcuts.
 fn handle_key(app: &mut AppState, key: KeyEvent) -> (bool, Vec<UiEffect>) {
     if key.kind != KeyEventKind::Press {
         return (false, Vec::new());
@@ -121,7 +121,7 @@ fn handle_key(app: &mut AppState, key: KeyEvent) -> (bool, Vec<UiEffect>) {
     (true, effects)
 }
 
-/// Controlador puro de mouse: clique foca a caixa do disco, rodinha rola o log sob o cursor.
+/// Pure mouse controller: a click focuses the drive box, the wheel scrolls the log under the cursor.
 fn handle_mouse(app: &mut AppState, m: MouseEvent) -> bool {
     if app.show_help {
         return false;

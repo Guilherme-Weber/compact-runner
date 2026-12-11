@@ -321,8 +321,8 @@ pub fn format_bytes(bytes: u64) -> String {
     format_size(bytes, BINARY)
 }
 
-/// Variação do espaço livre (`after - before`), saturada nos limites de `i64` em vez de
-/// estourar no cast `u64 -> i64` (volumes acima de 8 EiB não existem, mas o cast não falha mudo).
+/// Change in free space (`after - before`), saturated at the `i64` limits instead of
+/// overflowing in the `u64 -> i64` cast (no volume exceeds 8 EiB, but the cast must not fail silently).
 pub fn free_space_delta(before: u64, after: u64) -> i64 {
     let delta = i128::from(after) - i128::from(before);
     i64::try_from(delta).unwrap_or(if delta < 0 { i64::MIN } else { i64::MAX })
@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(rep.total_folders_completed(), 3);
         assert_eq!(rep.total_folders_planned(), 3);
         assert!((rep.overall_ratio() - 2.0).abs() < f64::EPSILON);
-        // Nada compactado: taxa neutra em vez de divisão por zero.
+        // Nothing compressed: neutral ratio instead of a division by zero.
         assert!((report(vec![]).overall_ratio() - 1.0).abs() < f64::EPSILON);
     }
 
@@ -499,7 +499,7 @@ mod tests {
             rep.format_plain_text()
         );
 
-        let err = rep.export_to_file(&dir.join("nao-existe").join("x.txt"));
+        let err = rep.export_to_file(&dir.join("does-not-exist").join("x.txt"));
         let _ = fs::remove_dir_all(&dir);
         assert!(err.is_err());
     }

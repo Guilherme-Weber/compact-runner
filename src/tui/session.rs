@@ -1,5 +1,5 @@
-//! Ciclo de vida único da sessão de terminal (Ratatui + panic hook + leitor de eventos + tema)
-//! e primitivos compartilhados entre o menu inicial e a tela de execução.
+//! Single lifecycle of the terminal session (Ratatui + panic hook + event reader + theme)
+//! and primitives shared by the start menu and the run screen.
 
 use std::io::IsTerminal;
 use std::sync::Arc;
@@ -28,13 +28,13 @@ use tokio_util::sync::CancellationToken;
 use super::theme::{self, Theme};
 use crate::i18n::{tr, trf};
 
-/// Dimensões mínimas de terminal suportadas por todas as telas da TUI.
+/// Minimum terminal size supported by every TUI screen.
 pub(super) const MIN_WIDTH: u16 = 50;
 pub(super) const MIN_HEIGHT: u16 = 14;
 
 type PanicHook = Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
 
-/// Restaura o panic hook original ao sair da sessão (sem empilhar wrappers).
+/// Restores the original panic hook when the session ends (without stacking wrappers).
 struct PanicHookGuard(Option<PanicHook>);
 
 impl Drop for PanicHookGuard {
@@ -49,7 +49,7 @@ impl Drop for PanicHookGuard {
     }
 }
 
-/// Sessão RAII de terminal compartilhada entre o menu inicial e a tela de execução.
+/// RAII terminal session shared by the start menu and the run screen.
 pub struct TerminalSession {
     terminal: DefaultTerminal,
     theme: Theme,
@@ -65,7 +65,7 @@ pub struct TerminalSession {
 impl TerminalSession {
     #[expect(
         clippy::disallowed_methods,
-        reason = "a TerminalSession é o único ponto que abre o terminal e troca o panic hook"
+        reason = "TerminalSession is the only place that opens the terminal and swaps the panic hook"
     )]
     pub fn enter() -> Result<Self> {
         let theme = theme::init_from_env();
@@ -74,7 +74,7 @@ impl TerminalSession {
             let _ = execute!(std::io::stdout(), SetTitle("compact-runner"));
         }
 
-        // Guarda o hook original e isola o hook do ratatui para a thread da UI.
+        // Keeps the original hook and limits ratatui's hook to the UI thread.
         let orig_hook: PanicHook = Arc::from(std::panic::take_hook());
         let orig_for_ratatui = Arc::clone(&orig_hook);
         std::panic::set_hook(Box::new(move |info| orig_for_ratatui(info)));
@@ -134,7 +134,7 @@ impl TerminalSession {
         self.input_rx.recv().await
     }
 
-    /// Encerra o leitor de eventos antes de restaurar modos e sair da alternate screen.
+    /// Stops the event reader before restoring modes and leaving the alternate screen.
     pub async fn close(mut self) {
         self.input_stop.cancel();
         if let Some(handle) = self.input_handle.take() {
@@ -145,7 +145,7 @@ impl TerminalSession {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "restauração do terminal pela própria TerminalSession"
+        reason = "terminal restore by TerminalSession itself"
     )]
     fn restore_terminal(&mut self) {
         if self.closed {

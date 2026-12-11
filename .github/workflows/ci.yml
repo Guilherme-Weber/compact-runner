@@ -1,13 +1,13 @@
 name: ci
 
-# Formatacao, lint, testes, build do pacote portatil e auditoria de dependencias.
+# Formatting, lint, tests, portable package build and dependency audit.
 on:
-  # Apenas branches: em tags, release.yml chama este workflow sem execucao duplicada.
+  # Branches only: on tags, release.yml calls this workflow, so it does not run twice.
   push:
     branches: ['**']
   pull_request:
   workflow_call:
-  # Diario: advisories novos (RustSec) aparecem mesmo sem push no repositorio.
+  # Daily: new RustSec advisories show up even without a push to the repository.
   schedule:
     - cron: '23 9 * * *'
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   check:
-    # Imagem fixa e actions fixadas por SHA de commit.
+    # Pinned image and actions pinned by commit SHA.
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,11 +25,11 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Formatacao
+      - name: Formatting
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Testes
+      - name: Tests
         run: cargo test --locked
       # Official release ZIP with a pinned SHA-256 (same hash as the taiki-e/install-action
       # manifest). install-action stopped working on windows-2025: the image has no `unzip`.
@@ -49,16 +49,16 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $dest
           Join-Path $dest $name | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           & (Join-Path $dest $name 'cargo-audit.exe') --version
-      - name: Pacote
+      - name: Package
         shell: pwsh
         run: ./scripts/package.ps1
-      # .cargo/audit.toml: avisos (yanked, unmaintained, unsound) tambem falham.
-      - name: Auditoria de dependencias
+      # .cargo/audit.toml: warnings (yanked, unmaintained, unsound) fail too.
+      - name: Dependency audit
         run: |
           cargo audit
           cargo audit -f fuzz/Cargo.lock
-      - name: Sem caracteres de controle nos arquivos de texto
+      - name: No control characters in text files
         shell: bash
         run: |
           bad=$(git grep -lP '[\x00-\x08\x0b\x0c\x0e-\x1f]' -- '*.rs' '*.md' '*.ps1' '*.toml' '*.json' '*.yml' '*.txt') || [ $? -eq 1 ]
-          if [ -n "$bad" ]; then echo "caracteres de controle em: $bad"; exit 1; fi
+          if [ -n "$bad" ]; then echo "control characters in: $bad"; exit 1; fi

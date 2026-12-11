@@ -1,7 +1,7 @@
-# Texto com fim de linha LF no repositório (independe do core.autocrlf de quem clona).
+# Text with LF line endings in the repository (whatever core.autocrlf the clone uses).
 * text=auto eol=lf
 
-# Binários
+# Binaries
 *.bin binary
 *.ico binary
 *.png binary

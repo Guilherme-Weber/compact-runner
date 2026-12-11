@@ -1,5 +1,5 @@
-# Toolchain fixa: uma versão nova do Rust (com lints novos do clippy) só entra por decisão
-# explícita, depois de rodar clippy e testes. Atualizar junto com rust-version no Cargo.toml.
+# Pinned toolchain: a new Rust release (with new clippy lints) comes in only by explicit
+# decision, after running clippy and the tests. Update together with rust-version in Cargo.toml.
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]

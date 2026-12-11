@@ -46,8 +46,8 @@ pub struct FolderTask {
     pub name: String,
     pub mode: CompactMode,
     pub force: bool,
-    /// `false` compacta só os arquivos soltos de `path` (sem `/S`): usado quando a pasta é
-    /// expandida em volta de uma regra `[[folders]]` aninhada.
+    /// `false` compresses only the files directly in `path` (no `/S`): used when the folder is
+    /// expanded around a nested `[[folders]]` rule.
     pub recursive: bool,
 }
 
@@ -120,8 +120,8 @@ pub struct DrivePlan {
     pub skipped_excluded: Vec<String>,
     pub skipped_reparse: Vec<String>,
     pub skipped_inaccessible: Vec<(String, String)>,
-    /// Problemas de configuração encontrados ao montar o plano (ex.: regra `[[folders]]` para
-    /// pasta inexistente ou excluída), mostrados no dry-run, no modo texto e no log do disco.
+    /// Configuration problems found while building the plan (e.g. a `[[folders]]` rule for a
+    /// missing or excluded folder), shown in the dry run, in text mode and in the drive log.
     pub warnings: Vec<String>,
 }
 
@@ -518,7 +518,7 @@ fn plan_all(
         plans.push(discover_drive_plan(drive_cfg, cfg, force, fs)?);
     }
 
-    // Regras `[[folders]]` em unidades sem `[[drives]]` (ex.: config apenas com `[[folders]]`).
+    // `[[folders]]` rules on drives without `[[drives]]` (e.g. a config with only `[[folders]]`).
     let mut standalone_by_drive: Vec<(char, Vec<&FolderRule>)> = Vec::new();
     for rule in &cfg.folders {
         let Some(letter) = drive_letter_from_path(&rule.path) else {
@@ -807,14 +807,14 @@ fn discover_drive_plan(
     ))
 }
 
-/// Regras de um disco (ou pasta-alvo) para a varredura: algoritmo base, exclusões e `[[folders]]`.
+/// Scan rules of a drive (or target folder): base algorithm, exclusions and `[[folders]]`.
 struct PlanRules<'a> {
     algorithm: Algorithm,
     excludes: &'a [String],
     folder_rules: Vec<RelRule>,
 }
 
-/// Regra `[[folders]]` do disco, com o caminho relativo à raiz (`""` = a própria raiz).
+/// A drive's `[[folders]]` rule, with the path relative to the root (`""` = the root itself).
 struct RelRule {
     rel: String,
     shown: String,
@@ -1032,7 +1032,7 @@ fn discover_directory_plan(
         drive_letter_from_path(&root_path),
     );
 
-    // Uma regra para a própria raiz troca o algoritmo base do disco.
+    // A rule for the root itself replaces the drive's base algorithm.
     let mut base_algorithm = algorithm;
     for rule in rules.iter_mut().filter(|r| r.rel.is_empty()) {
         base_algorithm = rule.algorithm;

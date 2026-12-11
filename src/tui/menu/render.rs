@@ -1,5 +1,5 @@
-//! Desenho puro do menu inicial (zero I/O de sistema de arquivos): cabeçalho com a config e
-//! o estado do auto-updater, opções, campo de pasta específica e modais de atualização.
+//! Pure drawing of the start menu (no file system I/O): header with the config and the
+//! auto-updater state, options, single-folder field and update modals.
 
 use ratatui::{
     Frame,
@@ -477,7 +477,7 @@ mod tests {
         assert!(header(&mut st).contains("offline / no release"));
 
         st.apply_update_check(Ok(UpdateCheckOutcome::Unavailable(UpdateError::Integrity(
-            "checksum SHA-256 do pacote não confere com a release".to_owned(),
+            "package SHA-256 checksum does not match the release".to_owned(),
         ))));
         let text = header(&mut st);
         assert!(text.contains("package rejected"), "{text}");

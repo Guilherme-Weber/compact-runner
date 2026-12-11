@@ -275,8 +275,10 @@ pub fn ensure_elevated(allow_non_admin: bool, dry_run: bool) -> Result<bool> {
     let elevated = is_elevated();
     if !elevated && !allow_non_admin && !dry_run {
         bail!(
-            "Este programa precisa ser executado como Administrador para compactar pastas do sistema (ex.: C:\\Windows).\n\
-             Abra o terminal como Administrador ou execute o .exe diretamente (UAC). Para testes sem elevação, use --allow-non-admin."
+            "{}",
+            tr(
+                "This program must run as Administrator to compress system folders (e.g. C:\\Windows).\nOpen the terminal as Administrator or run the .exe directly (UAC). For tests without elevation, use --allow-non-admin."
+            )
         );
     }
     Ok(elevated)

@@ -1,21 +1,21 @@
 <#
 .SYNOPSIS
-    Roda os alvos do cargo-fuzz (fuzz/) por um tempo fixo cada, com AddressSanitizer.
+    Runs the cargo-fuzz targets (fuzz/) for a fixed time each, with AddressSanitizer.
 
 .DESCRIPTION
-    Coloca no PATH o runtime do ASan do MSVC (clang_rt.asan_dynamic-x86_64.dll, achado pelo
-    vswhere) e roda `cargo fuzz run` em cada alvo com o corpus de trabalho (fuzz/corpus/<alvo>,
-    fora do git) e as sementes versionadas (fuzz/seeds/<alvo>). O toolchain nightly vem do
-    fuzz/rust-toolchain.toml. Não precisa de elevação.
+    Puts the MSVC ASan runtime (clang_rt.asan_dynamic-x86_64.dll, found through vswhere) on the
+    PATH and runs `cargo fuzz run` on each target with the working corpus (fuzz/corpus/<target>,
+    outside git) and the versioned seeds (fuzz/seeds/<target>). The nightly toolchain comes from
+    fuzz/rust-toolchain.toml. No elevation needed.
 
-    Uma falha deixa a entrada em fuzz/artifacts/<alvo>/ e o script termina com erro. Para
-    transformar a falha em regressão, copie o arquivo para fuzz/seeds/<alvo>/ (o `cargo test`
-    passa por todas as sementes).
+    A failure leaves the input in fuzz/artifacts/<target>/ and the script ends with an error. To
+    turn the failure into a regression test, copy the file to fuzz/seeds/<target>/ (`cargo test`
+    runs every seed).
 
 .EXAMPLE
-    .\scripts\fuzz.ps1                       # todos os alvos, 60 s cada
+    .\scripts\fuzz.ps1                       # every target, 60 s each
     .\scripts\fuzz.ps1 -Seconds 600 -Target compact_output
-    .\scripts\fuzz.ps1 -Minimize             # reduz o corpus de trabalho ao final
+    .\scripts\fuzz.ps1 -Minimize             # shrinks the working corpus at the end
 #>
 [CmdletBinding()]
 param(
@@ -29,28 +29,28 @@ $root = Split-Path -Parent $PSScriptRoot
 $fuzzDir = Join-Path $root 'fuzz'
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-if (-not (Test-Path $vswhere)) { throw 'vswhere.exe não encontrado (instale o Visual Studio Build Tools)' }
+if (-not (Test-Path $vswhere)) { throw 'vswhere.exe not found (install Visual Studio Build Tools)' }
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $asan = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll') -ErrorAction SilentlyContinue |
     Sort-Object FullName -Descending | Select-Object -First 1
-if (-not $asan) { throw 'Runtime do AddressSanitizer do MSVC não encontrado' }
+if (-not $asan) { throw 'MSVC AddressSanitizer runtime not found' }
 $env:PATH = "$($asan.DirectoryName);$env:PATH"
 
 Push-Location $fuzzDir
 try {
     if (-not $Target) {
         $Target = cargo fuzz list
-        if ($LASTEXITCODE -ne 0) { throw 'cargo fuzz list falhou (cargo install cargo-fuzz)' }
+        if ($LASTEXITCODE -ne 0) { throw 'cargo fuzz list failed (cargo install cargo-fuzz)' }
     }
     foreach ($t in $Target) {
         $corpus = Join-Path 'corpus' $t
         New-Item -ItemType Directory -Force $corpus | Out-Null
         Write-Host "== $t ($Seconds s)"
         cargo fuzz run -O $t $corpus (Join-Path 'seeds' $t) -- "-max_total_time=$Seconds" -print_final_stats=1
-        if ($LASTEXITCODE -ne 0) { throw "falha no alvo ${t}: entrada em fuzz\artifacts\$t\" }
+        if ($LASTEXITCODE -ne 0) { throw "target ${t} failed: input in fuzz\artifacts\$t\" }
         if ($Minimize) {
             cargo fuzz cmin -O $t $corpus
-            if ($LASTEXITCODE -ne 0) { throw "cargo fuzz cmin falhou em ${t}" }
+            if ($LASTEXITCODE -ne 0) { throw "cargo fuzz cmin failed on ${t}" }
         }
     }
 } finally {

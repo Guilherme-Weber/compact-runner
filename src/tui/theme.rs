@@ -1,5 +1,5 @@
-//! Paletas de cor (bordas neutras estilo btop, troca com tecla `t`
-//! e respeito automático a `NO_COLOR`).
+//! Color palettes (neutral btop-style borders, switched with the `t` key,
+//! `NO_COLOR` honored automatically).
 
 use ratatui::style::Color;
 
@@ -26,7 +26,7 @@ const fn rgb(hex: u32) -> Color {
     )
 }
 
-/// Paleta padrão (tons neutros de alto contraste).
+/// Default palette (high-contrast neutral tones).
 pub const DEFAULT: Theme = Theme {
     name: "default",
     border: Color::Rgb(75, 82, 99),
@@ -83,7 +83,7 @@ const DRACULA: Theme = Theme {
     dim: rgb(0x6272a4),
 };
 
-/// Paleta monocromática usada quando `NO_COLOR` está definido (ou selecionada via `t`).
+/// Monochrome palette used when `NO_COLOR` is set (or chosen with `t`).
 pub const MONO: Theme = Theme {
     name: "mono",
     border: Color::Reset,
