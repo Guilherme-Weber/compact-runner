@@ -39,6 +39,11 @@ tokio-util = "0.7"
 toml = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
+# Property tests for the pure logic (parsing, paths, text, versions). No fork/timeout features:
+# every case runs in-process.
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
     "Win32_Foundation",

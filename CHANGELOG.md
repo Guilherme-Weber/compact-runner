@@ -20,6 +20,8 @@ All notable changes to the project. The format is based on
 - Versioned `.githooks/pre-commit` (enable with `git config core.hooksPath .githooks`): rejects
   staged text files with control characters, the same check CI runs.
 - Test coverage summary in CI (`cargo llvm-cov`, written to the job summary; no fixed target).
+- Property tests (`proptest`) for path keys and folder rules, localized numbers, versions, text
+  sanitizing, placeholders and the menu input window.
 
 ### Changed
 
@@ -33,6 +35,9 @@ All notable changes to the project. The format is based on
 ### Fixed
 
 - The missing administrator rights message follows the chosen language (it was always Portuguese).
+- A space at the end of a folder name in a configured path (`C:\Programs \Foo`) no longer stops
+  the rule or exclusion from matching the real folder; Windows drops those spaces. Found by the
+  new property tests.
 
 ## [0.1.5] - 2026-12-10
 

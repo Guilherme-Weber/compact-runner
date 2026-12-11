@@ -750,3 +750,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::parse_version;
+
+    proptest! {
+        #[test]
+        fn versions_parse_with_or_without_v_and_missing_parts(
+            major in any::<u64>(),
+            minor in any::<u64>(),
+            patch in any::<u64>(),
+            prefix in prop::sample::select(vec!["", "v", "V", " v"]),
+        ) {
+            prop_assert_eq!(parse_version(&format!("{prefix}{major}.{minor}.{patch}")), Some((major, minor, patch)));
+            prop_assert_eq!(parse_version(&format!("{prefix}{major}.{minor}")), Some((major, minor, 0)));
+            prop_assert_eq!(parse_version(&format!("{prefix}{major}")), Some((major, 0, 0)));
+            prop_assert_eq!(parse_version(&format!("{major}.{minor}.{patch}.1")), None);
+        }
+
+        #[test]
+        fn version_order_is_numeric_not_textual(a in (0u64..1000, 0u64..1000, 0u64..1000), b in (0u64..1000, 0u64..1000, 0u64..1000)) {
+            let pa = parse_version(&format!("{}.{}.{}", a.0, a.1, a.2)).unwrap();
+            let pb = parse_version(&format!("{}.{}.{}", b.0, b.1, b.2)).unwrap();
+            prop_assert_eq!(pa.cmp(&pb), a.cmp(&b));
+        }
+    }
+}

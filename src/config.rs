@@ -280,12 +280,17 @@ impl AppConfig {
 }
 
 /// Comparison key for Windows paths: no `\\?\` prefix, `\` separators, no trailing separator,
+/// no trailing spaces in any component (Win32 drops them, so `C:\Foo \Bar` is `C:\Foo\Bar`),
 /// ASCII lowercase (NTFS is case-insensitive). `C:\` becomes `c:`.
 pub fn normalize_path_key(raw: &str) -> String {
     let trimmed = raw.trim();
     let unprefixed = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
     unprefixed
         .replace('/', "\\")
+        .split('\\')
+        .map(|part| part.trim_end_matches(' '))
+        .collect::<Vec<_>>()
+        .join("\\")
         .trim_end_matches('\\')
         .to_ascii_lowercase()
 }
@@ -441,6 +446,10 @@ mod tests {
         assert!(!path_is_within(r"c:\a", ""));
         assert_eq!(normalize_path_key(r" \\?\C:\Jogos\ "), r"c:\jogos");
         assert_eq!(normalize_path_key("C:/"), "c:");
+        assert_eq!(
+            normalize_path_key(r"C:\Programs \Foo \"),
+            r"c:\programs\foo"
+        );
     }
 
     #[test]
@@ -499,5 +508,93 @@ mod tests {
         assert_eq!(normalize_drive_letter(" e: ").unwrap(), 'E');
         assert!(normalize_drive_letter("CD").is_err());
         assert!(normalize_drive_letter("1:").is_err());
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{normalize_drive_letter, normalize_path_key, path_is_within, validate_update_repo};
+
+    /// One path component as Windows folders are usually named.
+    fn component() -> impl Strategy<Value = String> {
+        "[A-Za-z0-9_][A-Za-z0-9 _.-]{0,11}[A-Za-z0-9_]?"
+    }
+
+    /// `C:\a\b` with `parts` components, in random case.
+    fn windows_path_with(parts: std::ops::Range<usize>) -> impl Strategy<Value = String> {
+        ("[A-Za-z]", prop::collection::vec(component(), parts))
+            .prop_map(|(letter, parts)| format!("{letter}:\\{}", parts.join("\\")))
+    }
+
+    fn windows_path() -> impl Strategy<Value = String> {
+        windows_path_with(0..4)
+    }
+
+    /// `owner/name` with GitHub's characters, never `.` or `..`.
+    fn repo_part() -> impl Strategy<Value = String> {
+        "[A-Za-z0-9_-][A-Za-z0-9_.-]{0,15}"
+    }
+
+    proptest! {
+        #[test]
+        fn path_key_ignores_case_separators_prefix_and_trailing_slash(path in windows_path()) {
+            let key = normalize_path_key(&path);
+            prop_assert_eq!(&normalize_path_key(&key), &key);
+            prop_assert_eq!(&normalize_path_key(&path.to_ascii_uppercase()), &key);
+            prop_assert_eq!(&normalize_path_key(&path.replace('\\', "/")), &key);
+            prop_assert_eq!(&normalize_path_key(&format!("{path}\\")), &key);
+            prop_assert_eq!(&normalize_path_key(&format!(r"\\?\{path}")), &key);
+        }
+
+        #[test]
+        fn a_path_is_within_itself_and_its_ancestors(
+            base in windows_path(),
+            rest in prop::collection::vec(component(), 1..4),
+        ) {
+            let base_key = normalize_path_key(&base);
+            let child_key = normalize_path_key(&format!("{base}\\{}", rest.join("\\")));
+            prop_assert!(path_is_within(&base_key, &base_key));
+            prop_assert!(path_is_within(&child_key, &base_key));
+            prop_assert!(!path_is_within(&base_key, &child_key));
+        }
+
+        #[test]
+        fn a_longer_sibling_name_is_not_within(base in windows_path_with(1..4), suffix in "[a-z0-9]{1,4}") {
+            let base_key = normalize_path_key(&base);
+            let sibling_key = normalize_path_key(&format!("{base}{suffix}"));
+            prop_assert!(!path_is_within(&sibling_key, &base_key));
+        }
+
+        #[test]
+        fn drive_letter_accepts_any_decoration(
+            letter in "[A-Za-z]",
+            tail in prop::sample::select(vec!["", ":", ":\\", ":/", "\\", " "]),
+            pad in " {0,2}",
+        ) {
+            let parsed = normalize_drive_letter(&format!("{pad}{letter}{tail}{pad}")).unwrap();
+            prop_assert_eq!(parsed, letter.chars().next().unwrap().to_ascii_uppercase());
+        }
+
+        #[test]
+        fn update_repo_accepts_owner_slash_name(owner in repo_part(), name in repo_part()) {
+            let repo = format!("{owner}/{name}");
+            prop_assert!(validate_update_repo(&repo).is_ok());
+        }
+
+        #[test]
+        fn update_repo_rejects_characters_outside_the_github_set(
+            owner in repo_part(),
+            name in repo_part(),
+            bad in prop::sample::select(vec!['/', ':', '?', '#', '@', ' ', '%', '\\', '\u{e9}']),
+            at in any::<prop::sample::Index>(),
+        ) {
+            let mut chars: Vec<char> = name.chars().collect();
+            chars.insert(at.index(chars.len() + 1), bad);
+            let name: String = chars.into_iter().collect();
+            let repo = format!("{owner}/{name}");
+            prop_assert!(validate_update_repo(&repo).is_err());
+        }
     }
 }
