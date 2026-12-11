@@ -1,9 +1,9 @@
 name: fuzz
 
-# Rodada longa do cargo-fuzz (fuzz/, libFuzzer + AddressSanitizer) em todos os alvos: toda
-# semana e quando disparado à mão. A CI normal (ci.yml) já passa as sementes de fuzz/seeds/ pelo
-# `cargo test`; aqui o fuzz explora 5 minutos por alvo a partir delas. Uma falha publica a
-# entrada como artefato `fuzz-artifacts` para virar semente de regressão.
+# Long cargo-fuzz run (fuzz/, libFuzzer + AddressSanitizer) over every target: weekly and when
+# started by hand. The regular CI (ci.yml) already runs the seeds in fuzz/seeds/ through
+# `cargo test`; here the fuzzer explores 5 minutes per target starting from them. A failure
+# uploads the input as the `fuzz-artifacts` artifact so it can become a regression seed.
 on:
   schedule:
     - cron: '41 6 * * 1'
@@ -32,10 +32,10 @@ jobs:
           workspaces: fuzz
       - name: cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
-      - name: Fuzz (5 min por alvo)
+      - name: Fuzz (5 min per target)
         shell: pwsh
         run: ./scripts/fuzz.ps1 -Seconds 300
-      - name: Entradas que falharam
+      - name: Failing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

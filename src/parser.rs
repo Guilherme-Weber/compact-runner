@@ -170,7 +170,7 @@ fn parse_summary_ratio_line(line: &str) -> Option<f64> {
         let cleaned = token.trim_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != ',');
         if cleaned.chars().any(|c| c.is_ascii_digit()) {
             let normalized = cleaned.replace(',', ".");
-            // Só taxas finitas: um token de centenas de dígitos vira `inf` no parse de f64.
+            // Finite ratios only: a token with hundreds of digits parses as `inf` in f64.
             if let Ok(val) = normalized.parse::<f64>()
                 && val.is_finite()
             {

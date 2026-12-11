@@ -1,4 +1,4 @@
-//! Estado encapsulado e transições puras do menu inicial (sem I/O de terminal ou clipboard).
+//! Encapsulated state and pure transitions of the start menu (no terminal or clipboard I/O).
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ pub(super) enum UpdateBanner {
     UpToDate,
     Offer(ReleaseInfo),
     Applying(String),
-    /// Verificação ou atualização falhou; `UpdateError::is_offline` decide como aparece.
+    /// The check or the update failed; `UpdateError::is_offline` decides how it shows.
     Failed(UpdateError),
 }
 
@@ -111,7 +111,7 @@ impl PathInput {
     }
 
     fn refresh(&mut self, cfg: &AppConfig) {
-        // Remove aspas externas automaticamente (ex.: `"C:\Foo Bar"` colado do Explorer)
+        // Strips outer quotes automatically (e.g. `"C:\Foo Bar"` pasted from Explorer)
         let trimmed = strip_surrounding_quotes(self.text.trim());
         if trimmed.len() != self.text.len() && self.text.starts_with(['"', '\'']) {
             self.text = trimmed.to_owned();
@@ -173,7 +173,7 @@ impl MenuState {
 
         Self {
             mode: MenuMode::MainMenu,
-            selected: 0, // Padrão: [1] Compactar todas as pastas
+            selected: 0, // Default: [1] Compress all folders
             option_rects: Vec::new(),
             path_input: PathInput::new(cfg.default_single_folder_algorithm),
             config_path_display,
@@ -306,12 +306,12 @@ impl MenuState {
             return (true, MenuAction::Quit);
         }
 
-        // Modal do auto-updater tem prioridade sobre o menu
+        // The auto-updater modal takes priority over the menu
         if let Some(handled) = self.handle_update_modal_key(key) {
             return handled;
         }
 
-        // Suporte nativo a colar via Ctrl+V (também disparado pelo Win+V) e Shift+Insert em qualquer tela do menu
+        // Native paste through Ctrl+V (also sent by Win+V) and Shift+Insert on every menu screen
         let is_ctrl_v = ctrl && lower_code(key.code) == KeyCode::Char('v');
         let is_shift_insert =
             key.code == KeyCode::Insert && key.modifiers.contains(KeyModifiers::SHIFT);
@@ -333,7 +333,7 @@ impl MenuState {
             return false;
         }
         if self.mode == MenuMode::MainMenu {
-            // Se o usuário já colar um caminho direto no menu, abre o modo pasta específica automaticamente!
+            // A path pasted straight into the menu opens single-folder mode automatically.
             self.mode = MenuMode::SingleFolderInput;
             self.selected = 1;
         }
@@ -362,7 +362,7 @@ impl MenuState {
         (false, MenuAction::None)
     }
 
-    /// `Some` quando o modal de atualização está aberto e consome a tecla.
+    /// `Some` when the update modal is open and consumes the key.
     fn handle_update_modal_key(&mut self, key: KeyEvent) -> Option<(bool, MenuAction)> {
         match &self.update_banner {
             UpdateBanner::Offer(rel) => Some(match lower_code(key.code) {
@@ -382,7 +382,7 @@ impl MenuState {
         }
     }
 
-    /// Ação da opção `idx` do menu principal (Enter, tecla numérica ou clique).
+    /// Action of main menu option `idx` (Enter, number key or click).
     fn activate_option(&mut self, idx: usize) -> (bool, MenuAction) {
         self.selected = idx;
         match idx {
@@ -493,7 +493,7 @@ impl MenuState {
     }
 }
 
-/// Remove espaços, quebras de linha e aspas (ex.: "Copiar como caminho" do Windows Explorer).
+/// Strips spaces, line breaks and quotes (e.g. Windows Explorer's "Copy as path").
 fn sanitize_pasted_path(raw: &str) -> String {
     let single_line: String = raw
         .chars()
@@ -641,7 +641,7 @@ mod tests {
         st.handle_key(press(KeyCode::End), &cfg);
         assert_eq!(st.cursor_chars(), st.input_text().chars().count());
 
-        // Enter com pasta inexistente mostra erro e não dispara a run.
+        // Enter with a missing folder shows an error and does not start the run.
         let (_, act) = st.handle_key(press(KeyCode::Enter), &cfg);
         assert_eq!(act, MenuAction::None);
         assert!(st.input_error().is_some_and(|e| e.contains("not found")));

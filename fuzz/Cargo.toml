@@ -1,5 +1,5 @@
-# Alvos do cargo-fuzz (libFuzzer, toolchain nightly fixado em fuzz/rust-toolchain.toml).
-# Cada alvo chama uma função de `compact_runner::fuzz_api`, que confere as invariantes.
+# cargo-fuzz targets (libFuzzer, nightly toolchain pinned in fuzz/rust-toolchain.toml).
+# Each target calls a function in `compact_runner::fuzz_api`, which checks the invariants.
 [package]
 name = "compact-runner-fuzz"
 version = "0.0.0"
@@ -13,7 +13,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 compact-runner = { path = ".." }
 
-# Crate independente: não entra no build nem no Cargo.lock do projeto principal.
+# Independent crate: not part of the main project's build or Cargo.lock.
 [workspace]
 
 [profile.release]

@@ -1,8 +1,8 @@
-//! Tela inicial interativa (menu + entrada de caminho com suporte a colar + modal do auto-updater).
+//! Interactive start screen (menu + path input with paste support + auto-updater modal).
 //!
-//! - `mod.rs`: loop assíncrono fino despachando ações para `TerminalSession`, clipboard e `update`;
-//! - `state.rs`: estado encapsulado (`MenuState`) e transições puras;
-//! - `render.rs`: desenho puro das telas e modais (sem I/O de disco).
+//! - `mod.rs`: thin async loop dispatching actions to `TerminalSession`, the clipboard and `update`;
+//! - `state.rs`: encapsulated state (`MenuState`) and pure transitions;
+//! - `render.rs`: pure drawing of the screens and modals (no disk I/O).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +24,7 @@ mod state;
 use render::render_menu;
 use state::{MenuAction, MenuState};
 
-/// Escolha feita pelo usuário na tela inicial.
+/// The user's choice on the start screen.
 #[derive(Debug)]
 pub enum MenuOutcome {
     RunAll,
@@ -36,7 +36,7 @@ pub enum MenuOutcome {
 
 type ApplyRx = oneshot::Receiver<Result<PendingRestart, UpdateError>>;
 
-/// Executa a ação vinda do teclado ou do mouse; `Some` encerra o menu com essa escolha.
+/// Runs the action from the keyboard or the mouse; `Some` closes the menu with that choice.
 async fn dispatch_action(
     action: MenuAction,
     session: &mut TerminalSession,
@@ -68,7 +68,7 @@ async fn dispatch_action(
     }
 }
 
-/// Espera um `oneshot` opcional; sem receptor, nunca resolve (o ramo do `select!` fica parado).
+/// Awaits an optional `oneshot`; without a receiver it never resolves (the `select!` branch stays idle).
 async fn recv_opt<T>(
     rx: &mut Option<oneshot::Receiver<T>>,
 ) -> Result<T, oneshot::error::RecvError> {
@@ -78,7 +78,7 @@ async fn recv_opt<T>(
     }
 }
 
-/// Exibe o menu inicial na TUI com auto-updater em segundo plano e devolve a decisão do usuário.
+/// Shows the start menu in the TUI with the auto-updater in the background and returns the user's decision.
 pub async fn run_startup_menu(
     session: &mut TerminalSession,
     cfg: &AppConfig,

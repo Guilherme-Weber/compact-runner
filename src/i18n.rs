@@ -466,6 +466,10 @@ const PT_BR: &[(&str, &str)] = &[
     ),
     // platform.rs
     (
+        "This program must run as Administrator to compress system folders (e.g. C:\\Windows).\nOpen the terminal as Administrator or run the .exe directly (UAC). For tests without elevation, use --allow-non-admin.",
+        "Este programa precisa ser executado como Administrador para compactar pastas do sistema (ex.: C:\\Windows).\nAbra o terminal como Administrador ou execute o .exe diretamente (UAC). Para testes sem elevação, use --allow-non-admin.",
+    ),
+    (
         "the system folder path exceeds MAX_PATH",
         "caminho do diretório do sistema excede MAX_PATH",
     ),

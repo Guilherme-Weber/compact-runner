@@ -1,10 +1,10 @@
-# Descompacta todas as pastas marcadas em `excludes` no `compact-runner.toml`
-# (pastas do Windows, temporarios e exclusoes configuradas por disco), garantindo
-# que o estado real em disco siga exatamente a configuracao atual.
+# Uncompresses every folder listed in `excludes` in `compact-runner.toml`
+# (Windows folders, temporary folders and per-drive exclusions), so the actual state
+# on disk follows the current configuration exactly.
 #
-# Requer PowerShell como Administrador para descompactar pastas protegidas (ex.: C:\Windows).
+# Needs PowerShell as Administrator to uncompress protected folders (e.g. C:\Windows).
 #
-# Uso:
+# Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts/uncompact-excluded.ps1 -DryRun
 #   powershell -ExecutionPolicy Bypass -File scripts/uncompact-excluded.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/uncompact-excluded.ps1 -Drive C
@@ -25,17 +25,17 @@ if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
 }
 
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    throw "Arquivo de configuracao nao encontrado: $ConfigPath"
+    throw "Configuration file not found: $ConfigPath"
 }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
 if (-not $isAdmin -and -not $DryRun) {
-    throw "Execute este script em um PowerShell como Administrador (ou use -DryRun para apenas simular)."
+    throw "Run this script in PowerShell as Administrator (or use -DryRun to only simulate)."
 }
 
-# Parser leve de [[drives]] (letter + excludes = [...]) no compact-runner.toml
+# Lightweight parser of [[drives]] (letter + excludes = [...]) in compact-runner.toml
 function Read-DriveExcludesFromToml {
     param([string]$Path)
 
@@ -109,7 +109,7 @@ foreach ($drv in $configured) {
 
     $driveRoot = "$($drv.Letter):\"
     if (-not (Test-Path -LiteralPath $driveRoot)) {
-        Write-Host "[AVISO] Unidade $driveRoot nao esta montada - ignorada." -ForegroundColor Yellow
+        Write-Host "[WARNING] Drive $driveRoot is not mounted - skipped." -ForegroundColor Yellow
         continue
     }
 
@@ -122,7 +122,7 @@ foreach ($drv in $configured) {
         $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction SilentlyContinue
         if ($null -eq $item) { continue }
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            Write-Host "[SKIP] Junction/symlink ignorado: $fullPath" -ForegroundColor DarkGray
+            Write-Host "[SKIP] Junction/symlink skipped: $fullPath" -ForegroundColor DarkGray
             continue
         }
 
@@ -134,12 +134,12 @@ foreach ($drv in $configured) {
 }
 
 Write-Host "================================================================================" -ForegroundColor Cyan
-Write-Host " uncompact-excluded - seguindo: $ConfigPath" -ForegroundColor Cyan
-Write-Host " Admin: $(if ($isAdmin) { 'Sim' } else { 'Nao' })  |  Modo: $(if ($DryRun) { 'DRY-RUN' } else { 'EXECUCAO REAL' })  |  Pastas encontradas: $($targets.Count)"
+Write-Host " uncompact-excluded - following: $ConfigPath" -ForegroundColor Cyan
+Write-Host " Admin: $(if ($isAdmin) { 'Yes' } else { 'No' })  |  Mode: $(if ($DryRun) { 'DRY-RUN' } else { 'REAL RUN' })  |  Folders found: $($targets.Count)"
 Write-Host "================================================================================" -ForegroundColor Cyan
 
 if ($targets.Count -eq 0) {
-    Write-Host "Nenhuma pasta excluida existente encontrada para descompactar."
+    Write-Host "No existing excluded folder found to uncompress."
     exit 0
 }
 
@@ -152,21 +152,21 @@ if ($DryRun) {
         }
         $idx++
     }
-    Write-Host "`nNenhuma alteracao feita (-DryRun). Remova -DryRun para descompactar." -ForegroundColor Yellow
+    Write-Host "`nNothing changed (-DryRun). Remove -DryRun to uncompress." -ForegroundColor Yellow
     exit 0
 }
 
-# Se C:\Windows estiver nas exclusoes, garante que CompactOS tambem esteja desativado
+# If C:\Windows is excluded, make sure CompactOS is off too
 if (-not $SkipCompactOsCheck) {
     $hasWindows = $targets | Where-Object { $_.Path -ieq 'C:\Windows' }
     if ($hasWindows) {
-        Write-Host "`n[CompactOS] Verificando estado do CompactOS..." -ForegroundColor Cyan
+        Write-Host "`n[CompactOS] Checking the CompactOS state..." -ForegroundColor Cyan
         $queryOut = (compact /CompactOS:query 2>&1) -join "`n"
         if ($queryOut -match 'is in the Compact state') {
-            Write-Host "[CompactOS] Desativando CompactOS (compact /CompactOS:never)..." -ForegroundColor Yellow
+            Write-Host "[CompactOS] Turning CompactOS off (compact /CompactOS:never)..." -ForegroundColor Yellow
             compact /CompactOS:never
         } else {
-            Write-Host "[CompactOS] Ja esta desativado." -ForegroundColor Green
+            Write-Host "[CompactOS] Already off." -ForegroundColor Green
         }
     }
 }
@@ -176,13 +176,13 @@ $done = 0
 
 foreach ($t in $targets) {
     $done++
-    Write-Host ("`n[{0}/{1}] Descompactando (/EXE): {2}" -f $done, $targets.Count, $t.Path) -ForegroundColor Cyan
+    Write-Host ("`n[{0}/{1}] Uncompressing (/EXE): {2}" -f $done, $targets.Count, $t.Path) -ForegroundColor Cyan
     Push-Location -LiteralPath $t.Path
     try {
-        # /Q exibe apenas o resumo final (muito mais rapido e limpo no terminal)
+        # /Q prints only the final summary (much faster and cleaner in the terminal)
         compact /U /S /A /I /Q /EXE
         if ($IncludeNtfs) {
-            Write-Host "    Descompactando (NTFS padrao)..." -ForegroundColor DarkGray
+            Write-Host "    Uncompressing (default NTFS)..." -ForegroundColor DarkGray
             compact /U /S /A /I /Q
         }
     } finally {
@@ -192,5 +192,5 @@ foreach ($t in $targets) {
 
 $sw.Stop()
 Write-Host "`n================================================================================" -ForegroundColor Green
-Write-Host (" Concluido: {0} pasta(s) processada(s) em {1:hh\:mm\:ss}." -f $done, $sw.Elapsed) -ForegroundColor Green
+Write-Host (" Done: {0} folder(s) processed in {1:hh\:mm\:ss}." -f $done, $sw.Elapsed) -ForegroundColor Green
 Write-Host "================================================================================" -ForegroundColor Green

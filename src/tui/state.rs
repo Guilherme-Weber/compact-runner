@@ -25,7 +25,7 @@ pub enum DriveRunStatus {
 }
 
 impl DriveRunStatus {
-    /// `true` quando a compactação do disco já terminou (concluída ou cancelada).
+    /// `true` once the drive's compression has ended (finished or cancelled).
     pub const fn is_finished(self) -> bool {
         matches!(self, Self::Completed | Self::Cancelled)
     }
@@ -318,11 +318,11 @@ impl AppState {
             .count()
     }
 
-    /// Índices dos discos com caixa de log na tela.
+    /// Indices of the drives with a log box on screen.
     ///
-    /// Durante a run, a caixa de um disco some assim que a compactação dele termina,
-    /// liberando espaço para os discos que ainda estão rodando. Depois que todos
-    /// terminam (ou se nenhum restar), todas as caixas voltam para consulta dos logs.
+    /// During the run a drive's box disappears as soon as its compression ends, leaving
+    /// room for the drives still running. Once all of them end (or none is left), every
+    /// box comes back so the logs can be read.
     pub fn visible_drive_indices(&self) -> Vec<usize> {
         if !self.all_done {
             let running: Vec<usize> = self
@@ -339,7 +339,7 @@ impl AppState {
         (0..self.drives.len()).collect()
     }
 
-    /// Move o foco para a próxima caixa visível quando a caixa focada é removida.
+    /// Moves the focus to the next visible box when the focused box is removed.
     fn ensure_focus_visible(&mut self) {
         let visible = self.visible_drive_indices();
         if visible.contains(&self.focused_drive) {
@@ -801,7 +801,7 @@ mod tests {
         assert_eq!(app.visible_drive_indices(), vec![1]);
         assert_eq!(app.focused_drive, 1);
 
-        // Atalhos de foco ignoram a caixa removida.
+        // Focus shortcuts skip the removed box.
         app.focus_drive(0);
         assert_eq!(app.focused_drive, 1);
         app.focus_next();
@@ -813,7 +813,7 @@ mod tests {
         let mut app = AppState::new(&sample_plans(), true);
         finish_drive(&mut app, 0);
         finish_drive(&mut app, 1);
-        // Nenhum disco rodando: mostra todas em vez de deixar a área vazia.
+        // No drive running: show every box instead of leaving the area empty.
         assert_eq!(app.visible_drive_indices(), vec![0, 1]);
 
         app.set_final_report(empty_final_report());

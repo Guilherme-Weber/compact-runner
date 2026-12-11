@@ -20,6 +20,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 - Comentários do `compact-runner.toml` padrão e ajuda da linha de comando (`--help`) em inglês.
 - Uma configuração com `language` não é lida por versões até a 0.1.5 (chave desconhecida).
+- Comentários do código, workflows, scripts, `clippy.toml` e `SECURITY.md` em inglês. As notas
+  da release geradas pelo `scripts/package.ps1` (instalação e verificação) também.
+
+### Corrigido
+
+- O aviso de falta de privilégio de administrador segue o idioma escolhido (ficava em português).
 
 ## [0.1.5] - 2026-12-10
 

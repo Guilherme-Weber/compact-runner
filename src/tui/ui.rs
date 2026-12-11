@@ -33,9 +33,9 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, t: Theme) {
     }
 
     // Layout:
-    //   1. Main (Fill):     1 caixa de log por compact rodando (ou Relatório Final)
-    //   2. Bottom (Fixed):  Status da Run (totais globais + 1 linha compacta por disco)
-    //   3. Footer (1 line): Atalhos contextuais
+    //   1. Main (Fill):     1 log box per running compact (or the final report)
+    //   2. Bottom (Fixed):  Run status (global totals + 1 compact line per drive)
+    //   3. Footer (1 line): Contextual shortcuts
     let status_height = status_panel_height(state, area.height);
     let [main_area, status_area, footer_area] = Layout::vertical([
         Constraint::Fill(1),
@@ -79,7 +79,7 @@ fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppStat
         return;
     }
 
-    // Discos que já terminaram saem da grade; só os que ainda rodam ocupam espaço.
+    // Drives that already ended leave the grid; only the ones still running take up space.
     let visible = state.visible_drive_indices();
     let focused = if visible.contains(&state.focused_drive) {
         state.focused_drive
@@ -841,13 +841,13 @@ mod tests {
 
         let shown: Vec<usize> = app.drive_rects.iter().map(|(idx, _)| *idx).collect();
         assert_eq!(shown, vec![1, 2, 3]);
-        // A última caixa (sozinha na 2ª linha) ocupa a largura inteira.
+        // The last box (alone on the 2nd row) takes the full width.
         assert_eq!(app.drive_rects[2].1.width, 140);
         let text = buffer_to_string(terminal.backend());
-        // A caixa do C: (título "[1] C: XPRESS4K [DONE] ...") sumiu da grade...
+        // The C: box (title "[1] C: XPRESS4K [DONE] ...") left the grid...
         assert!(!text.contains("XPRESS4K [DONE]"));
         assert!(text.contains("[2] D: LZX"));
-        // ...mas o painel de status da run continua listando o disco concluído.
+        // ...but the run status panel still lists the finished drive.
         assert!(text.contains("[1] C: XPRESS4K DONE"));
     }
 

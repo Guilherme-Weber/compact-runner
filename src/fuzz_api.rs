@@ -1,11 +1,11 @@
-//! Superfície de fuzz: uma função por alvo do `cargo fuzz` (`fuzz/fuzz_targets/`), cada uma
-//! recebendo bytes arbitrários e conferindo as invariantes do parser correspondente.
+//! Fuzz surface: one function per `cargo fuzz` target (`fuzz/fuzz_targets/`), each taking
+//! arbitrary bytes and checking the invariants of the matching parser.
 //!
-//! Compilado só em testes e no fuzz (`cfg(any(test, fuzzing))`): o binário publicado não carrega
-//! este módulo. Os testes de unidade abaixo passam pelas mesmas funções com as sementes de
-//! `fuzz/seeds/`, então cada falha encontrada pelo fuzz vira regressão no `cargo test`.
+//! Built only in tests and fuzzing (`cfg(any(test, fuzzing))`): the published binary does not
+//! carry this module. The unit tests below run the same functions over the seeds in
+//! `fuzz/seeds/`, so every failure the fuzzer finds becomes a regression test in `cargo test`.
 //!
-//! Rodada local (terminal comum, sem elevação):
+//! Local run (regular terminal, no elevation):
 //!
 //! ```text
 //! cargo +nightly fuzz run compact_output fuzz/corpus/compact_output fuzz/seeds/compact_output
@@ -22,20 +22,17 @@ use crate::parser::{FolderParseAccumulator, ParsedLine, parse_localized_u64};
 use crate::report::printable;
 use crate::update::{extract_exe_from_zip, parse_release_json, parse_version};
 
-/// Hook de panic dos alvos (`fuzz_target!(init: ...)`): no Windows o `std::process::abort` do
-/// hook padrão do `libfuzzer-sys` encerra via `__fastfail` (`STATUS_STACK_BUFFER_OVERRUN`), que
-/// o libFuzzer não intercepta, e a entrada que falhou se perde. O `abort()` da CRT levanta
-/// `SIGABRT`, que o libFuzzer trata gravando a entrada em `fuzz/artifacts/<alvo>/`.
+/// Panic hook of the targets (`fuzz_target!(init: ...)`): on Windows the `std::process::abort`
+/// of the default `libfuzzer-sys` hook exits through `__fastfail` (`STATUS_STACK_BUFFER_OVERRUN`),
+/// which libFuzzer does not intercept, so the failing input is lost. The CRT `abort()` raises
+/// `SIGABRT`, which libFuzzer handles by saving the input to `fuzz/artifacts/<target>/`.
 #[cfg_attr(
     windows,
-    expect(
-        unsafe_code,
-        reason = "abort() da CRT para o libFuzzer gravar a entrada"
-    )
+    expect(unsafe_code, reason = "CRT abort() so libFuzzer saves the input")
 )]
 #[expect(
     clippy::disallowed_methods,
-    reason = "hook de crash dos alvos de fuzz (fora do binário publicado)"
+    reason = "crash hook of the fuzz targets (not in the published binary)"
 )]
 pub fn install_crash_hook() {
     #[cfg(windows)]
@@ -45,14 +42,14 @@ pub fn install_crash_hook() {
         }
         std::panic::set_hook(Box::new(|info| {
             eprintln!("{info}");
-            // SAFETY: `abort` da CRT não recebe argumentos nem retorna; só levanta `SIGABRT`
-            // e encerra o processo.
+            // SAFETY: the CRT `abort` takes no arguments and never returns; it only raises `SIGABRT`
+            // and ends the process.
             unsafe { abort() }
         }));
     }
 }
 
-/// Saída do `compact.exe` (texto de processo filho, en-US/pt-BR), linha a linha.
+/// `compact.exe` output (child process text, en-US/pt-BR), line by line.
 pub fn compact_output(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let mut acc = FolderParseAccumulator::default();
@@ -70,15 +67,15 @@ pub fn compact_output(data: &[u8]) {
     assert!(acc.effective_saved_bytes() <= acc.effective_original_bytes());
 }
 
-/// Números com separadores de milhar (`104.004`, `1,048,576`, NBSP).
+/// Numbers with thousands separators (`104.004`, `1,048,576`, NBSP).
 pub fn localized_number(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     if let Some(n) = parse_localized_u64(&text) {
-        // Só dígitos contam: o valor é exatamente o número formado por eles.
+        // Only digits count: the value is exactly the number they form.
         let digits: String = text.chars().filter(char::is_ascii_digit).collect();
         assert_eq!(digits.parse::<u64>().ok(), Some(n), "entrada {text:?}");
     }
-    // Ida e volta: qualquer u64 formatado com separadores pt-BR é lido de volta igual.
+    // Round trip: any u64 formatted with pt-BR separators reads back unchanged.
     if data.len() >= 8 {
         let n = u64::from_le_bytes(data[..8].try_into().unwrap_or_default());
         assert_eq!(parse_localized_u64(&group_thousands(n)), Some(n));
@@ -97,7 +94,7 @@ fn group_thousands(n: u64) -> String {
     out
 }
 
-/// Resposta JSON da API de releases do GitHub (auto-updater).
+/// JSON response of the GitHub releases API (auto-updater).
 pub fn release_json(data: &[u8]) {
     let Ok(json) = std::str::from_utf8(data) else {
         return;
@@ -119,14 +116,14 @@ pub fn release_json(data: &[u8]) {
     }
 }
 
-/// Pacote ZIP da release (extração do executável no auto-updater).
+/// Release ZIP package (executable extraction in the auto-updater).
 pub fn update_zip(data: &[u8]) {
     if let Ok(exe) = extract_exe_from_zip(data) {
         assert!(exe.starts_with(b"MZ"));
     }
 }
 
-/// `compact-runner.toml` (editado à mão pelo usuário).
+/// `compact-runner.toml` (edited by hand by the user).
 pub fn config_toml(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     if let Ok(letter) = normalize_drive_letter(&text) {
@@ -145,7 +142,7 @@ pub fn config_toml(data: &[u8]) {
     }
 }
 
-/// Regras `[[folders]]` e exclusões, uma por linha (caminhos relativos a `C:\`).
+/// `[[folders]]` rules and exclusions, one per line (paths relative to `C:\`).
 pub fn path_rules(data: &[u8]) {
     const ALGS: [Algorithm; 4] = [
         Algorithm::Xpress4k,
@@ -162,10 +159,10 @@ pub fn path_rules(data: &[u8]) {
         assert!(!key.ends_with('\\'));
     }
 
-    // Toda regra vale para a própria pasta e para um filho sintético (`#` não aparece nas
-    // regras, então nenhuma regra mais específica pode cobrir esse filho). O `#` sai antes do
-    // `trim`: `C:\x ` é a pasta `C:\x` (o Windows descarta espaço no fim do caminho), cujo filho
-    // é `C:\x\#filho`, não `C:\x \#filho`.
+    // Every rule applies to the folder itself and to a synthetic child (`#` never appears in the
+    // rules, so no more specific rule can cover that child). The `#` is stripped before the
+    // `trim`: `C:\x ` is the folder `C:\x` (Windows drops a trailing space in a path), whose
+    // child is `C:\x\#filho`, not `C:\x \#filho`.
     let folders = lines
         .iter()
         .zip(ALGS.iter().cycle())
@@ -190,7 +187,7 @@ pub fn path_rules(data: &[u8]) {
         }
     }
 
-    // Testa o planejador real em memória (All + UncompactExcluded) sobre as pastas e exclusões.
+    // Runs the real planner in memory (All + UncompactExcluded) over the folders and exclusions.
     let mut mem = MemFs::default();
     let root = Path::new(r"C:\");
     mem.add_dir(root);
@@ -253,13 +250,13 @@ pub fn path_rules(data: &[u8]) {
         for plan in &plans {
             for task in &plan.tasks {
                 let key = normalize_path_key(&task.path.to_string_lossy());
-                assert!(key.starts_with(r"c:\"), "caminho escapou da raiz: {key:?}");
+                assert!(key.starts_with(r"c:\"), "path escaped the root: {key:?}");
             }
         }
     }
 }
 
-/// Sanitização de texto externo antes de ir para a TUI.
+/// Sanitizing external text before it reaches the TUI.
 pub fn printable_text(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let shown = printable(&text);
@@ -276,7 +273,7 @@ mod tests {
 
     use super::*;
 
-    /// Passa cada semente de `fuzz/seeds/<alvo>/` pelo alvo (regressão das falhas do fuzz).
+    /// Runs every seed in `fuzz/seeds/<target>/` through the target (regression for fuzz failures).
     fn run_seeds(target: &str, f: fn(&[u8])) {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("fuzz")
@@ -288,7 +285,7 @@ mod tests {
             f(&std::fs::read(&path).unwrap());
             count += 1;
         }
-        assert!(count > 0, "sem sementes em {}", dir.display());
+        assert!(count > 0, "no seeds in {}", dir.display());
     }
 
     #[test]

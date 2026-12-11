@@ -1,13 +1,13 @@
-//! Auto-updater via GitHub Releases usando WinHTTP (TLS nativo e proxy automático do Windows).
+//! Auto-updater through GitHub Releases using WinHTTP (native TLS and Windows automatic proxy).
 //!
-//! Fluxo de verificação e atualização segura:
-//! - Verifica `https://api.github.com/repos/<repo>/releases/latest` numa thread logo ao abrir,
-//!   com timeout curto (5 s); falhas de rede não travam nem bloqueiam o programa.
-//! - Baixa o asset `*-win64.zip` apenas sobre HTTPS, confere o SHA-256 oficial (`digest` da API
-//!   do GitHub) e o cabeçalho PE (`MZ`), extraindo **apenas** `compact-runner.exe` (nunca
-//!   sobrescreve o `compact-runner.toml` do usuário).
-//! - Faz troca atômica (`compact-runner.exe` -> `.old`, `.new` -> `compact-runner.exe`) com
-//!   rollback em caso de erro e limpeza automática de `.old` na próxima abertura.
+//! Safe check and update flow:
+//! - Checks `https://api.github.com/repos/<repo>/releases/latest` on a thread right at start,
+//!   with a short timeout (5 s); network failures never hang or block the program.
+//! - Downloads the `*-win64.zip` asset over HTTPS only, checks the official SHA-256 (`digest`
+//!   from the GitHub API) and the PE header (`MZ`), extracting **only** `compact-runner.exe`
+//!   (never overwrites the user's `compact-runner.toml`).
+//! - Swaps atomically (`compact-runner.exe` -> `.old`, `.new` -> `compact-runner.exe`) with
+//!   rollback on error and automatic removal of `.old` at the next start.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ const EXE_NAME_IN_ZIP: &str = "compact-runner.exe";
 const OLD_SUFFIX: &str = ".compact-runner-old";
 const MAX_API_JSON: usize = 512 << 10; // 512 KiB
 const MAX_ZIP_BYTES: usize = 64 << 20; // 64 MiB
-const MAX_EXE_BYTES: usize = 64 << 20; // 64 MiB descompactados (o exe tem ~3 MB)
+const MAX_EXE_BYTES: usize = 64 << 20; // 64 MiB uncompressed (the exe is ~3 MB)
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -43,23 +43,23 @@ pub enum UpdateCheckOutcome {
     Unavailable(UpdateError),
 }
 
-/// Falha do auto-updater, classificada pela etapa em que ocorreu: a TUI mostra rede como
-/// "offline" e destaca pacote rejeitado ou falha de instalação (que antes também apareciam
-/// como "offline / sem release").
+/// Auto-updater failure, classified by the step where it happened: the TUI shows network
+/// failures as "offline" and highlights a rejected package or a failed install (which used to
+/// show as "offline / no release" too).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateError {
-    /// Sem conexão, timeout, status HTTP, redirecionamento ou URL recusada (só HTTPS).
+    /// No connection, timeout, HTTP status, redirect or rejected URL (HTTPS only).
     Network(String),
-    /// Resposta da API do GitHub ilegível ou release sem os dados exigidos.
+    /// Unreadable GitHub API response or a release without the required data.
     Release(String),
-    /// Pacote baixado rejeitado: tamanho, SHA-256, ZIP ou executável inválido.
+    /// Downloaded package rejected: size, SHA-256, ZIP or invalid executable.
     Integrity(String),
-    /// Falha local ao gravar ou trocar o executável.
+    /// Local failure writing or swapping the executable.
     Install(String),
 }
 
 impl UpdateError {
-    /// `true` para falhas que só significam "não deu para consultar agora".
+    /// `true` for failures that only mean "could not check right now".
     pub const fn is_offline(&self) -> bool {
         matches!(self, Self::Network(_) | Self::Release(_))
     }
@@ -84,17 +84,17 @@ pub struct PendingRestart {
 }
 
 impl PendingRestart {
-    /// Reabre a versão recém-atualizada no mesmo console.
+    /// Restarts the freshly updated version in the same console.
     #[expect(
         clippy::disallowed_methods,
-        reason = "reinício da versão atualizada; o processo atual só espera e sai"
+        reason = "restart of the updated version; the current process only waits and exits"
     )]
     pub fn relaunch(self) -> std::io::Result<std::process::ExitStatus> {
         std::process::Command::new(&self.exe).spawn()?.wait()
     }
 }
 
-/// Versão atual (em builds debug, `COMPACT_RUNNER_UPDATE_AS` permite simular versão antiga).
+/// Current version (in debug builds `COMPACT_RUNNER_UPDATE_AS` can simulate an older one).
 pub fn current_version() -> String {
     #[cfg(debug_assertions)]
     if let Ok(v) = std::env::var("COMPACT_RUNNER_UPDATE_AS") {
@@ -103,7 +103,7 @@ pub fn current_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
-/// Remove cópias antigas (`*.compact-runner-old`) deixadas por atualizações anteriores.
+/// Removes old copies (`*.compact-runner-old`) left by earlier updates.
 pub fn remove_stale_old() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -126,7 +126,7 @@ fn remove_stale_old_in(dir: &Path) {
     }
 }
 
-/// Dispara a verificação de atualização em thread dedicada via `oneshot` (zero polling na TUI).
+/// Starts the update check on a dedicated thread through `oneshot` (no polling in the TUI).
 pub fn spawn_check(repo: String) -> oneshot::Receiver<UpdateCheckOutcome> {
     let (tx, rx) = oneshot::channel();
     let _ = std::thread::Builder::new()
@@ -142,7 +142,7 @@ pub fn spawn_check(repo: String) -> oneshot::Receiver<UpdateCheckOutcome> {
     rx
 }
 
-/// Dispara download, verificação SHA-256 e troca atômica do executável via `oneshot`.
+/// Starts the download, SHA-256 check and atomic swap of the executable through `oneshot`.
 pub fn spawn_apply(release: ReleaseInfo) -> oneshot::Receiver<Result<PendingRestart, UpdateError>> {
     let (tx, rx) = oneshot::channel();
     let _ = std::thread::Builder::new()
@@ -158,8 +158,8 @@ pub fn spawn_apply(release: ReleaseInfo) -> oneshot::Receiver<Result<PendingRest
     rx
 }
 
-// Os passos internos devolvem a mensagem em `String`; cada um pertence a uma única etapa, então
-// a categoria do `UpdateError` é dada aqui, na fronteira.
+// The inner steps return the message as a `String`; each belongs to a single stage, so the
+// `UpdateError` category is assigned here, at the boundary.
 fn check_latest(repo: &str, current: &str) -> Result<Option<ReleaseInfo>, UpdateError> {
     check_latest_with(repo, current, http_get)
 }
@@ -312,8 +312,8 @@ pub(crate) fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> 
             .into_owned();
         let file_name = name.rsplit(['/', '\\']).next().unwrap_or(&name);
         if file_name.eq_ignore_ascii_case(EXE_NAME_IN_ZIP) {
-            // O tamanho do cabeçalho do ZIP não é confiável (o fuzz achou malloc de 4 GB):
-            // reserva e lê no máximo MAX_EXE_BYTES, e recusa o que passar disso (zip bomb).
+            // The size in the ZIP header is not trusted (fuzzing found a 4 GB malloc):
+            // reserve and read at most MAX_EXE_BYTES, and reject anything larger (zip bomb).
             let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
             let mut out = Vec::with_capacity(declared.min(MAX_EXE_BYTES));
             (&mut entry)
@@ -358,7 +358,7 @@ fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<()
     }
 
     if let Err(err) = std::fs::rename(&staged, target_exe) {
-        // Rollback para nunca deixar o usuário sem o .exe
+        // Roll back so the user is never left without the .exe
         let _ = std::fs::rename(&old, target_exe);
         let _ = std::fs::remove_file(&staged);
         return Err(trf!("could not activate the new executable: {0}", err));
@@ -471,15 +471,15 @@ mod tests {
     #[test]
     fn update_errors_classify_stage_for_the_tui() {
         assert!(UpdateError::Network("timeout".to_owned()).is_offline());
-        assert!(UpdateError::Release("release sem tag_name".to_owned()).is_offline());
-        let bad = UpdateError::Integrity("checksum SHA-256 não confere".to_owned());
+        assert!(UpdateError::Release("release without tag_name".to_owned()).is_offline());
+        let bad = UpdateError::Integrity("SHA-256 checksum mismatch".to_owned());
         assert!(!bad.is_offline());
         assert_eq!(
             bad.to_string(),
-            "package rejected: checksum SHA-256 não confere"
+            "package rejected: SHA-256 checksum mismatch"
         );
         assert!(!UpdateError::Install("x".to_owned()).is_offline());
-        // Repositório vazio cai como release indisponível, sem tocar a rede.
+        // An empty repository counts as no release, without touching the network.
         assert!(matches!(
             check_latest(" / ", "0.1.0"),
             Err(UpdateError::Release(_))

@@ -349,7 +349,7 @@ enum ProcessExit {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "único spawn do compact.exe; o filho é associado ao Job Object logo em seguida"
+    reason = "the only compact.exe spawn; the child joins the Job Object right after"
 )]
 async fn run_single_folder(
     drive_idx: usize,
@@ -368,7 +368,7 @@ async fn run_single_folder(
         CompactMode::StandardExe(_) | CompactMode::UncompressExe
     );
     if walks_tree && !task.recursive {
-        // Sem `/S` o compact.exe só passa pela própria pasta.
+        // Without `/S` compact.exe only goes through the folder itself.
         let _ = tx.send(RunnerEvent::FolderDirCount {
             drive_idx,
             dirs_total: 1,

@@ -1,29 +1,29 @@
-# Regras de arquitetura verificadas pelo clippy (antes só em prosa no CHANGELOG e nas notas).
-# O `reason` aparece na mensagem do lint, no ponto em que a regra é quebrada. Os pontos
-# autorizados levam `#[expect(clippy::disallowed_methods, reason = "...")]`: se a chamada sair
-# dali, o `expect` não cumprido também vira aviso (e erro com `-D warnings`).
+# Architecture rules checked by clippy (they used to be prose in the CHANGELOG and the notes).
+# The `reason` shows in the lint message, where the rule is broken. Authorized call sites carry
+# `#[expect(clippy::disallowed_methods, reason = "...")]`: if the call moves away, the unfulfilled
+# `expect` becomes a warning too (an error with `-D warnings`).
 
 disallowed-methods = [
-    # Processos filhos: o compact.exe só pelo runner, que o associa ao Job Object (kill-on-close).
-    { path = "tokio::process::Command::new", reason = "processo filho fora do Job Object sobrevive ao compact-runner; criar só em runner::run_single_folder" },
-    { path = "std::process::Command::new", reason = "processo filho fora do Job Object sobrevive ao compact-runner; só o reinício do updater (PendingRestart) usa" },
+    # Child processes: compact.exe only through the runner, which assigns it to the Job Object (kill-on-close).
+    { path = "tokio::process::Command::new", reason = "a child outside the Job Object outlives compact-runner; spawn only in runner::run_single_folder" },
+    { path = "std::process::Command::new", reason = "a child outside the Job Object outlives compact-runner; only the updater restart (PendingRestart) uses it" },
 
-    # Terminal: uma única TerminalSession (RAII) entre o menu e a execução, com restauração no panic.
-    { path = "ratatui::init", reason = "abrir o terminal só pela tui::session::TerminalSession (tema, panic hook e restauração)" },
-    { path = "ratatui::try_init", reason = "abrir o terminal só pela tui::session::TerminalSession (tema, panic hook e restauração)" },
-    { path = "ratatui::restore", reason = "restaurar o terminal só pela TerminalSession (Drop/close)" },
-    { path = "ratatui::try_restore", reason = "restaurar o terminal só pela TerminalSession (Drop/close)" },
-    { path = "std::panic::set_hook", reason = "panic hook só na TerminalSession (restaura o terminal) e no hook de crash do fuzz" },
-    { path = "std::panic::take_hook", reason = "panic hook só na TerminalSession (restaura o terminal) e no hook de crash do fuzz" },
+    # Terminal: a single TerminalSession (RAII) across the menu and the run, restored on panic.
+    { path = "ratatui::init", reason = "open the terminal only through tui::session::TerminalSession (theme, panic hook and restore)" },
+    { path = "ratatui::try_init", reason = "open the terminal only through tui::session::TerminalSession (theme, panic hook and restore)" },
+    { path = "ratatui::restore", reason = "restore the terminal only through TerminalSession (Drop/close)" },
+    { path = "ratatui::try_restore", reason = "restore the terminal only through TerminalSession (Drop/close)" },
+    { path = "std::panic::set_hook", reason = "panic hook only in TerminalSession (restores the terminal) and in the fuzz crash hook" },
+    { path = "std::panic::take_hook", reason = "panic hook only in TerminalSession (restores the terminal) and in the fuzz crash hook" },
 
-    # Encerramento: exit() pula os Drop (terminal em raw mode, Job Object e relatório).
-    { path = "std::process::exit", reason = "pula os Drop da TerminalSession e do Job Object; retornar ExitCode de run()" },
+    # Shutdown: exit() skips the Drops (raw-mode terminal, Job Object and report).
+    { path = "std::process::exit", reason = "skips the Drops of TerminalSession and the Job Object; return an ExitCode from run()" },
 
-    # Runtime assíncrono: sleep bloqueante trava a thread do tokio (TUI e streams do compact.exe).
-    { path = "std::thread::sleep", reason = "bloqueia a thread do tokio; usar tokio::time::sleep" },
+    # Async runtime: a blocking sleep stalls the tokio thread (TUI and compact.exe streams).
+    { path = "std::thread::sleep", reason = "blocks the tokio thread; use tokio::time::sleep" },
 
-    # DLLs no processo elevado: SetDefaultDllDirectories(SYSTEM32) em platform; nada de busca padrão.
-    { path = "windows::Win32::System::LibraryLoader::LoadLibraryW", reason = "DLL planting no processo elevado: usar LoadLibraryExW com caminho absoluto e LOAD_LIBRARY_SEARCH_SYSTEM32" },
-    { path = "windows::Win32::System::LibraryLoader::LoadLibraryA", reason = "DLL planting no processo elevado: usar LoadLibraryExW com caminho absoluto e LOAD_LIBRARY_SEARCH_SYSTEM32" },
-    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExA", reason = "DLL planting no processo elevado: usar LoadLibraryExW com caminho absoluto e LOAD_LIBRARY_SEARCH_SYSTEM32" },
+    # DLLs in the elevated process: SetDefaultDllDirectories(SYSTEM32) in platform; no default search.
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryW", reason = "DLL planting in the elevated process: use LoadLibraryExW with an absolute path and LOAD_LIBRARY_SEARCH_SYSTEM32" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryA", reason = "DLL planting in the elevated process: use LoadLibraryExW with an absolute path and LOAD_LIBRARY_SEARCH_SYSTEM32" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExA", reason = "DLL planting in the elevated process: use LoadLibraryExW with an absolute path and LOAD_LIBRARY_SEARCH_SYSTEM32" },
 ]

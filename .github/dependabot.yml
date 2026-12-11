@@ -1,6 +1,6 @@
 version: 2
 updates:
-  # Mantém os SHAs fixados das actions atualizados (cada PR troca o SHA e o comentário da versão).
+  # Keeps the pinned action SHAs up to date (each PR changes the SHA and the version comment).
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
