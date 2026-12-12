@@ -207,14 +207,14 @@ fn render_single_drive_log_box(
 
     let title_right = if !drive.follow {
         if drive.unseen_lines > 0 {
-            format!(" PAUSED ▾ {} new ", drive.unseen_lines)
+            trf!(" PAUSED ▾ {0} new ", drive.unseen_lines)
         } else {
-            " PAUSED ".to_owned()
+            tr(" PAUSED ").to_owned()
         }
     } else if let Some(sub_label) = drive.subdir_progress_label() {
         format!(" {sub_label} ")
     } else if drive.status == DriveRunStatus::Running {
-        " FOLLOW ".to_owned()
+        tr(" FOLLOW ").to_owned()
     } else {
         String::new()
     };
@@ -826,6 +826,32 @@ mod tests {
         assert!(text.contains("sample.bin 1048576 : 524288"));
         assert!(text.contains("3/10 · 7 left"));
         assert!(text.contains("Run status"));
+    }
+
+    #[test]
+    fn follow_and_paused_titles_are_translated() {
+        let draw = |lang| {
+            crate::i18n::with_language(lang, || {
+                let mut app = four_drive_state();
+                app.drives[1].follow = false;
+                app.drives[1].unseen_lines = 5;
+                app.drives[2].follow = false;
+                let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+                terminal.draw(|f| render(f, &mut app, TEST_THEME)).unwrap();
+                buffer_to_string(terminal.backend())
+            })
+        };
+        let en = draw(crate::i18n::Lang::En);
+        assert!(
+            en.contains("PAUSED ▾ 5 new") && en.contains(" PAUSED "),
+            "{en}"
+        );
+        let pt = draw(crate::i18n::Lang::PtBr);
+        assert!(
+            pt.contains("PAUSADO ▾ 5 novas") && pt.contains(" PAUSADO "),
+            "{pt}"
+        );
+        assert!(!pt.contains("PAUSED"), "{pt}");
     }
 
     #[test]
