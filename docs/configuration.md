@@ -1,5 +1,7 @@
 # Configuration
 
+**English** · [Português (Brasil)](pt-BR/configuration.md)
+
 `compact-runner` reads `compact-runner.toml` from the folder of `compact-runner.exe` (or the file given with `--config`). If the file does not exist, it is created with the defaults described below; `--init-config` writes it again and exits.
 
 ## Validation
@@ -87,7 +89,9 @@ Drives that do not exist on the machine are reported as unavailable and skipped.
 | `[3]` | Decompress the excluded folders (same as `--uncompact-excluded`) |
 | `[4]` | Quit |
 
-When the update check finds a newer release, the menu asks whether to install it and restart (`y` / `n`).
+`↑` / `↓` (or `k` / `j`) and `Enter` choose an option, or press its number; `t` cycles the themes and `q` / `Esc` quit. In the folder field, `Ctrl+U` clears the path and `Esc` goes back to the menu.
+
+When the update check finds a newer release, the menu asks whether to install it and restart (`y` / `n`; `Esc` or `Enter` also decline).
 
 ## TUI keys
 
@@ -95,8 +99,9 @@ The log box of a drive leaves the screen when that drive finishes, and the remai
 
 | Key | Action |
 | --- | --- |
-| `1`-`9` / `Tab` / `Shift+Tab` / `←` `→` | Focus another drive box |
-| `↑` / `↓` / `k` / `j` / `PgUp` / `PgDn` / `g` | Scroll the focused log (pauses follow and shows `▾ N new`) |
+| `1`-`9` / `Tab` / `Shift+Tab` / `←` `→` / `h` `l` | Focus another drive box |
+| `↑` / `↓` / `k` / `j` / `PgUp` / `PgDn` | Scroll the focused log (pauses follow and shows `▾ N new`) |
+| `Home` / `g` | Jump to the top of the focused log |
 | `f` / `G` / `End` | Resume following the end of the log |
 | `z` | Zoom the focused box to full screen and back |
 | `r` | Switch between the log boxes and the final report |
@@ -105,6 +110,7 @@ The log box of a drive leaves the screen when that drive finishes, and the remai
 | `s` (after the run) | Save the report to `compact-report-YYYYMMDD-HHMMSS.txt` |
 | `?` | Help popup |
 | `Esc` | Close help, leave zoom, leave the report, or quit after the run |
+| `Enter` (after the run) | Quit |
 | `q` / `Ctrl+C` | Cancel: every child `compact.exe` is stopped through the Job Object (press twice to force exit) |
 
 ## Reports

@@ -108,7 +108,7 @@ Ao abrir, o `compact-runner` verifica atualizações em segundo plano e mostra o
 | `--export <arquivo>` | Salva o relatório final (`.json` para JSON, outra extensão para texto) |
 | `--language auto\|en-US\|pt-BR` | Idioma da interface nesta execução (vale mais que `language` na configuração) |
 
-Teclas na TUI: `1`-`9`/`Tab` focam um disco, `↑`/`↓` rolam o log, `z` zoom, `r` relatório final, `t` tema, `m` mouse, `?` ajuda, `q` cancela com segurança (duas vezes força a saída). A lista completa está em [docs/configuration.md](docs/configuration.md#tui-keys).
+Teclas na TUI: `1`-`9`/`Tab` focam um disco, `↑`/`↓` rolam o log, `z` zoom, `r` relatório final, `t` tema, `m` mouse, `?` ajuda, `q` cancela com segurança (duas vezes força a saída). A lista completa está em [docs/pt-BR/configuration.md](docs/pt-BR/configuration.md#teclas-da-tui).
 
 ## Configuração
 
@@ -127,13 +127,13 @@ path = "C:\\SteamGames"
 algorithm = "LZX"
 ```
 
-Todas as chaves, as regras de exclusão e como regras `[[folders]]` aninhadas dividem uma pasta-pai estão em [docs/configuration.md](docs/configuration.md).
+Todas as chaves, as regras de exclusão e como regras `[[folders]]` aninhadas dividem uma pasta-pai estão em [docs/pt-BR/configuration.md](docs/pt-BR/configuration.md).
 
 ## Documentação
 
 | Documento | Conteúdo |
 | --- | --- |
-| [docs/configuration.md](docs/configuration.md) | Esquema do `compact-runner.toml`, padrões, exclusões, regras `[[folders]]`, menu inicial e teclas da TUI |
+| [docs/pt-BR/configuration.md](docs/pt-BR/configuration.md) | Esquema do `compact-runner.toml`, padrões, exclusões, regras `[[folders]]`, menu inicial e teclas da TUI |
 | [docs/architecture.md](docs/architecture.md) | Planejamento, execução por disco, Job Object, sessão da TUI, auto-updater e modelo de segurança |
 | [docs/adr/](docs/adr/README.md) | Registros de decisões de arquitetura: o motivo de cada escolha e quando reabrir (em inglês) |
 | [docs/development.md](docs/development.md) | Compilação, testes, fuzzing, script de regressão, regras de arquitetura, capturas e fluxo de release |

@@ -8,6 +8,17 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- The configuration and controls guide is also in Portuguese
+  ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), linked from `README.pt-BR.md`.
+
+### Fixed
+
+- The configuration guide now lists every key the program accepts: `h` / `l` to change the
+  focused drive, `Home` / `g` to jump to the top of a log, `Enter` to quit after the run, and the
+  start menu's navigation, theme and folder-field keys.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

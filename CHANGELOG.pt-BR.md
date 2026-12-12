@@ -8,6 +8,17 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- O guia de configuração e controles também está em português
+  ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), com link no `README.pt-BR.md`.
+
+### Corrigido
+
+- O guia de configuração agora lista todas as teclas que o programa aceita: `h` / `l` para trocar
+  a unidade em foco, `Home` / `g` para ir ao início de um log, `Enter` para sair depois da
+  execução e as teclas de navegação, tema e campo de pasta do menu inicial.
+
 ## [0.2.0] - 2026-12-11
 
 ### Adicionado
