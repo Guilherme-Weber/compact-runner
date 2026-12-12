@@ -15,6 +15,9 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Corrigido
 
+- A interface em português traduz o lado direito do título da caixa de cada unidade:
+  `PAUSED ▾ N new`, `PAUSED` e `FOLLOW` aparecem como `PAUSADO ▾ N novas`, `PAUSADO` e
+  `SEGUINDO`.
 - O guia de configuração agora lista todas as teclas que o programa aceita: `h` / `l` para trocar
   a unidade em foco, `Home` / `g` para ir ao início de um log, `Enter` para sair depois da
   execução e as teclas de navegação, tema e campo de pasta do menu inicial.

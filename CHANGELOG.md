@@ -15,6 +15,8 @@ All notable changes to the project. The format is based on
 
 ### Fixed
 
+- The Portuguese interface translates the right side of a drive box title: `PAUSED ▾ N new`,
+  `PAUSED` and `FOLLOW` read `PAUSADO ▾ N novas`, `PAUSADO` and `SEGUINDO`.
 - The configuration guide now lists every key the program accepts: `h` / `l` to change the
   focused drive, `Home` / `g` to jump to the top of a log, `Enter` to quit after the run, and the
   start menu's navigation, theme and folder-field keys.

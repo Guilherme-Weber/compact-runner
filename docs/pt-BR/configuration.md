@@ -100,7 +100,7 @@ A caixa de log de uma unidade sai da tela quando aquela unidade termina, e as qu
 | Tecla | Ação |
 | --- | --- |
 | `1`-`9` / `Tab` / `Shift+Tab` / `←` `→` / `h` `l` | Foca outra caixa de unidade |
-| `↑` / `↓` / `k` / `j` / `PgUp` / `PgDn` | Rola o log em foco (pausa o acompanhamento e mostra `PAUSED ▾ N new`) |
+| `↑` / `↓` / `k` / `j` / `PgUp` / `PgDn` | Rola o log em foco (pausa o acompanhamento e mostra `PAUSADO ▾ N novas`) |
 | `Home` / `g` | Vai para o início do log em foco |
 | `f` / `G` / `End` | Volta a acompanhar o fim do log |
 | `z` | Amplia a caixa em foco para a tela inteira e volta |

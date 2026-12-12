@@ -612,6 +612,10 @@ const PT_BR: &[(&str, &str)] = &[
         "Unidade indisponível ou não montada.",
     ),
     ("counting subfolders...", "contando subpastas..."),
+    // Right side of a drive box title: following the log or paused with unseen lines.
+    (" FOLLOW ", " SEGUINDO "),
+    (" PAUSED ", " PAUSADO "),
+    (" PAUSED ▾ {0} new ", " PAUSADO ▾ {0} novas "),
     ("{0}/{1}+ counting...", "{0}/{1}+ contando..."),
     ("{0}/{1} · {2} left", "{0}/{1} · faltam {2}"),
     ("warning: {0}", "aviso: {0}"),
