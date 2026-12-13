@@ -10,6 +10,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Adicionado
 
+- `GLOSSARY.md`: os termos usados no código e na documentação (drive plan, folder task, worker,
+  log box, measured change...), com link nos READMEs e no `CONTRIBUTING.md`.
 - O guia de configuração e controles também está em português
   ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), com link no `README.pt-BR.md`.
 

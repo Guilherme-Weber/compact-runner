@@ -10,6 +10,8 @@ All notable changes to the project. The format is based on
 
 ### Added
 
+- `GLOSSARY.md`: the domain terms used in the code and the docs (drive plan, folder task,
+  worker, log box, measured change...), linked from the READMEs and `CONTRIBUTING.md`.
 - The configuration and controls guide is also in Portuguese
   ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), linked from `README.pt-BR.md`.
 
