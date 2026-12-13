@@ -95,7 +95,7 @@ Quando a verificação de atualização encontra uma versão nova, o menu pergun
 
 ## Teclas da TUI
 
-A caixa de log de uma unidade sai da tela quando aquela unidade termina, e as que continuam ocupam o espaço. O painel de status mantém todas as unidades. No fim da execução, todas as caixas voltam a ficar disponíveis (`r`).
+A caixa de log de uma unidade sai da tela quando aquela unidade termina, e as que continuam ocupam o espaço. Uma unidade indisponível (`OFF`) nunca ganha caixa. O painel de status mantém todas as unidades, inclusive as `OFF`. No fim da execução, voltam as caixas de todas as unidades disponíveis (`r`).
 
 | Tecla | Ação |
 | --- | --- |

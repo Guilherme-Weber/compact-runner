@@ -320,23 +320,33 @@ impl AppState {
 
     /// Indices of the drives with a log box on screen.
     ///
-    /// During the run a drive's box disappears as soon as its compression ends, leaving
-    /// room for the drives still running. Once all of them end (or none is left), every
-    /// box comes back so the logs can be read.
+    /// An unavailable drive (`OFF`) never gets a box: it has no log, and the status panel
+    /// already lists it. During the run a drive's box disappears as soon as its compression
+    /// ends, leaving room for the drives still running. Once all of them end (or none is
+    /// left), every available drive's box comes back so the logs can be read. If no drive
+    /// is available at all, every box is shown so the grid is never empty.
     pub fn visible_drive_indices(&self) -> Vec<usize> {
+        let available: Vec<usize> = self
+            .drives
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.status != DriveRunStatus::Unavailable)
+            .map(|(idx, _)| idx)
+            .collect();
+        if available.is_empty() {
+            return (0..self.drives.len()).collect();
+        }
         if !self.all_done {
-            let running: Vec<usize> = self
-                .drives
+            let running: Vec<usize> = available
                 .iter()
-                .enumerate()
-                .filter(|(_, d)| !d.status.is_finished())
-                .map(|(idx, _)| idx)
+                .copied()
+                .filter(|&idx| !self.drives[idx].status.is_finished())
                 .collect();
             if !running.is_empty() {
                 return running;
             }
         }
-        (0..self.drives.len()).collect()
+        available
     }
 
     /// Moves the focus to the next visible box when the focused box is removed.
@@ -820,6 +830,50 @@ mod tests {
         assert_eq!(app.visible_drive_indices(), vec![0, 1]);
         app.focus_drive(0);
         assert_eq!(app.focused_drive, 0);
+    }
+
+    /// `sample_plans()` plus an unavailable `E:` at the end, so `finish_drive` still works
+    /// for drives 0 and 1.
+    fn plans_with_unavailable_drive() -> Vec<DrivePlan> {
+        let mut plans = sample_plans();
+        let mut off = plans[1].clone();
+        off.label = "E:".to_owned();
+        off.root_path = PathBuf::from(r"E:\");
+        off.available = false;
+        plans.push(off);
+        plans
+    }
+
+    #[test]
+    fn unavailable_drive_never_gets_a_box() {
+        let mut app = AppState::new(&plans_with_unavailable_drive(), true);
+        assert_eq!(app.drives[2].status, DriveRunStatus::Unavailable);
+        assert_eq!(app.visible_drive_indices(), vec![0, 1]);
+        app.focus_drive(2);
+        assert_eq!(app.focused_drive, 0);
+
+        // Only the OFF drive left unfinished: the available boxes come back, not the OFF one.
+        finish_drive(&mut app, 0);
+        assert_eq!(app.visible_drive_indices(), vec![1]);
+        finish_drive(&mut app, 1);
+        assert_eq!(app.visible_drive_indices(), vec![0, 1]);
+
+        app.set_final_report(empty_final_report());
+        assert_eq!(app.visible_drive_indices(), vec![0, 1]);
+        for _ in 0..3 {
+            app.focus_next();
+            assert_ne!(app.focused_drive, 2);
+        }
+    }
+
+    #[test]
+    fn every_box_is_shown_when_no_drive_is_available() {
+        let mut plans = sample_plans();
+        for plan in &mut plans {
+            plan.available = false;
+        }
+        let app = AppState::new(&plans, true);
+        assert_eq!(app.visible_drive_indices(), vec![0, 1]);
     }
 
     #[test]
