@@ -95,7 +95,7 @@ When the update check finds a newer release, the menu asks whether to install it
 
 ## TUI keys
 
-The log box of a drive leaves the screen when that drive finishes, and the remaining drives take the space. The status panel keeps every drive. When the run ends, all boxes are available again (`r`).
+The log box of a drive leaves the screen when that drive finishes, and the remaining drives take the space. A drive that is not available (`OFF`) never gets a box. The status panel keeps every drive, `OFF` ones included. When the run ends, the boxes of all available drives come back (`r`).
 
 | Key | Action |
 | --- | --- |

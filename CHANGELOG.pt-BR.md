@@ -13,6 +13,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - O guia de configuração e controles também está em português
   ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), com link no `README.pt-BR.md`.
 
+### Alterado
+
+- Uma unidade indisponível (`OFF`) não ganha mais caixa de log na grade, nem durante nem depois
+  da execução; o painel de status e o relatório continuam mostrando a unidade. As caixas das
+  unidades disponíveis ficam com o espaço.
+
 ### Corrigido
 
 - A interface em português traduz o lado direito do título da caixa de cada unidade:
