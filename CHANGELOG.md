@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 
 - File cache: `compact-runner.cache.sqlite` next to the `.exe` records what `compact.exe` did

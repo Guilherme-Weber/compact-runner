@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.3.0] - 2026-12-19
+
 ### Adicionado
 
 - Cache de arquivos: o `compact-runner.cache.sqlite`, ao lado do `.exe`, registra o que o
