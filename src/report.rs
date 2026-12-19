@@ -39,6 +39,9 @@ pub struct FolderReport {
     pub path: PathBuf,
     pub algorithm: String,
     pub files_compressed: u64,
+    /// Files the file cache did not send to `compact.exe` (unchanged since the last run).
+    #[serde(default)]
+    pub files_unchanged: u64,
     pub directories_scanned: u64,
     pub original_bytes: u64,
     pub compressed_bytes: u64,
@@ -61,6 +64,8 @@ pub struct DriveReport {
     pub skipped_excluded: Vec<String>,
     pub skipped_reparse: Vec<String>,
     pub files_compressed: u64,
+    #[serde(default)]
+    pub files_unchanged: u64,
     pub original_bytes: u64,
     pub compressed_bytes: u64,
     pub saved_bytes: u64,
@@ -117,6 +122,10 @@ mod rfc3339_offset {
 impl FinalReport {
     pub fn total_files_compressed(&self) -> u64 {
         self.drives.iter().map(|d| d.files_compressed).sum()
+    }
+
+    pub fn total_files_unchanged(&self) -> u64 {
+        self.drives.iter().map(|d| d.files_unchanged).sum()
     }
 
     pub fn total_original_bytes(&self) -> u64 {
@@ -219,6 +228,16 @@ impl FinalReport {
                 format!("{:.2}", self.overall_ratio()),
             )
         );
+        if self.total_files_unchanged() > 0 {
+            let _ = writeln!(
+                out,
+                "{}",
+                trf!(
+                    " Cache:   {0} unchanged file(s) not sent to compact.exe",
+                    self.total_files_unchanged()
+                )
+            );
+        }
         let _ = writeln!(
             out,
             "--------------------------------------------------------------------------------"
@@ -362,6 +381,7 @@ mod tests {
             path: PathBuf::from(format!(r"C:\{name}")),
             algorithm: "LZX".to_owned(),
             files_compressed: 10,
+            files_unchanged: 0,
             directories_scanned: 2,
             original_bytes: saved * 2,
             compressed_bytes: saved,
@@ -385,6 +405,7 @@ mod tests {
             skipped_excluded: vec![],
             skipped_reparse: vec![],
             files_compressed: folders.iter().map(|f| f.files_compressed).sum(),
+            files_unchanged: 0,
             original_bytes: folders.iter().map(|f| f.original_bytes).sum(),
             compressed_bytes: folders.iter().map(|f| f.compressed_bytes).sum(),
             saved_bytes: folders.iter().map(|f| f.saved_bytes).sum(),

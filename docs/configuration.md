@@ -22,6 +22,7 @@ The file is checked before anything runs:
 | `default_single_folder_algorithm` | `"LZX"` | Algorithm for a folder chosen in the menu when its drive has no `[[drives]]` entry |
 | `global_excludes` | `$Recycle.Bin`, `System Volume Information`, `Recovery`, `Config.Msi`, `MSOCache` | Folders skipped on every drive (case-insensitive) |
 | `skip_reparse_points` | `true` | Skip symlinks and NTFS junctions (for example `C:\Documents and Settings`) |
+| `file_cache` | `true` | Remember which files `compact.exe` already handled and send it only new or changed files ([File cache](#file-cache)) |
 | `use_compact_os_for_windows` | `false` | Use `compact /CompactOS:always` for `C:\Windows` (same as `--compact-os`) |
 
 Algorithms: `XPRESS4K`, `XPRESS8K`, `XPRESS16K`, `LZX`. XPRESS4K is the fastest to read back; LZX saves the most space and suits folders that are read more than written (games, installed programs, archives).
@@ -75,6 +76,26 @@ Rules for folders that do not exist, are excluded, or sit inside a junction prod
 | `E:`, `F:` | LZX | |
 
 Drives that do not exist on the machine are reported as unavailable and skipped. Run `compact-runner.exe --dry-run` to see the exact plan and commands for your machine.
+
+## File cache
+
+Without `/F`, `compact.exe` skips files that are already compressed. A file that does not compress (audio, video, pictures, archives, encrypted data such as Spotify's cache) stays uncompressed, though, so every run reads it and tries again.
+
+`compact-runner.cache.sqlite`, next to the `.exe`, records each file `compact.exe` handled: its size, last-write time, algorithm and result. On the next run:
+
+- A file with the same size, time and algorithm is not sent again. WOF compression does not change the last-write time.
+- Only new or changed files go to `compact.exe`, as explicit paths in batches. Each drive still runs one `compact.exe` at a time.
+- Deleted files leave the cache.
+
+The drive's log shows how many files were skipped. The final report adds a `Cache:` line, and the JSON report has `files_unchanged`.
+
+| To | Do |
+| --- | --- |
+| Send every file again once (the cache is rewritten) | `--rescan` |
+| Turn the cache off | `file_cache = false` |
+| Start over | Delete `compact-runner.cache.sqlite` |
+
+`--force` (`/F`) and option `[3]` (`/U`) still run `compact /S` on the whole folder, then drop that folder from the cache. The cache cannot see a file whose compression another tool changed without writing to it: use `--rescan` after that. With the cache on, subfolders that are junctions follow `skip_reparse_points` as well; `compact /S` used to enter them. The decision record is [ADR 0007](adr/0007-file-cache.md).
 
 ## Undoing compression of excluded folders
 

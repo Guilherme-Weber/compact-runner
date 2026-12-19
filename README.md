@@ -39,6 +39,7 @@
 | Different algorithm per drive and per folder (`[[folders]]`) | Yes | One command per folder |
 | Drives processed in parallel | Yes, one `compact.exe` per drive | One console per drive |
 | Skips junctions and symlinks (`skip_reparse_points`) | Yes | Manual |
+| Does not resend unchanged files that do not compress (file cache) | Yes | Reads and retries them every run |
 | Live progress per drive and final report (text/JSON) | Yes | Raw console output |
 | Decompress exactly what the config excludes | Yes (`--uncompact-excluded`) | Manual |
 | Scriptable (`--run-all --no-tui --export`) | Yes | Yes |
@@ -103,6 +104,7 @@ On start, `compact-runner` checks for updates in the background and opens the st
 | `--run-all` / `--uncompact-excluded` | Skip the menu: compress everything / decompress the excluded folders |
 | `--target-dir <dir>` + `--algorithm` | Compress only the first-level subfolders of one directory |
 | `-f, --force` | Pass `/F` to recompress already compressed files |
+| `--rescan` | Ignore the file cache for this run: every file goes to `compact.exe` again |
 | `--compact-os` | Use `compact /CompactOS:always` for `C:\Windows` |
 | `--no-tui` / `--no-update` | Plain line output / skip the update check |
 | `--export <file>` | Save the final report (`.json` for JSON, any other extension for text) |

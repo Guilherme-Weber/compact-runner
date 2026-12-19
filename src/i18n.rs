@@ -306,6 +306,23 @@ const PT_BR: &[(&str, &str)] = &[
         "Falha ao iniciar compact.exe: {0}",
     ),
     (
+        "File cache off for this run ({0}: {1}): folders go to compact.exe whole",
+        "Cache de arquivos desligado nesta execução ({0}: {1}): as pastas vão inteiras para o compact.exe",
+    ),
+    ("File cache: {0}", "Cache de arquivos: {0}"),
+    (
+        " File cache: on. Each compress command below covers its folder, but only new or changed files go to compact.exe (as file lists)",
+        " Cache de arquivos: ligado. Cada comando de compactação abaixo cobre a sua pasta, mas só os arquivos novos ou alterados vão para o compact.exe (em listas de arquivos)",
+    ),
+    (
+        " Cache:   {0} unchanged file(s) not sent to compact.exe",
+        " Cache:   {0} arquivo(s) sem mudança não enviado(s) ao compact.exe",
+    ),
+    (
+        "File cache: {0} unchanged file(s) skipped, {1} to compact",
+        "Cache de arquivos: {0} arquivo(s) sem mudança pulado(s), {1} para compactar",
+    ),
+    (
         "compact.exe (PID {0}) outside the Job Object: it will not be ended if compact-runner closes ({1})",
         "compact.exe (PID {0}) fora do Job Object: não será encerrado se o compact-runner fechar ({1})",
     ),

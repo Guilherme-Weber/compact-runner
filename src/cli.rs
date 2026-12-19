@@ -46,6 +46,10 @@ pub struct CliArgs {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
+    /// Ignores the file cache for this run: every file goes to compact.exe (the cache is rewritten).
+    #[arg(long)]
+    pub rescan: bool,
+
     /// Passes /F to recompress files that are already compressed.
     #[arg(short, long)]
     pub force: bool,

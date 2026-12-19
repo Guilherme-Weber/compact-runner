@@ -22,6 +22,7 @@ O arquivo é conferido antes de qualquer execução:
 | `default_single_folder_algorithm` | `"LZX"` | Algoritmo de uma pasta escolhida no menu quando a unidade dela não tem entrada em `[[drives]]` |
 | `global_excludes` | `$Recycle.Bin`, `System Volume Information`, `Recovery`, `Config.Msi`, `MSOCache` | Pastas puladas em todas as unidades (sem diferenciar maiúsculas e minúsculas) |
 | `skip_reparse_points` | `true` | Pula links simbólicos e junções NTFS (por exemplo `C:\Documents and Settings`) |
+| `file_cache` | `true` | Lembra quais arquivos o `compact.exe` já tratou e envia só os novos ou alterados ([Cache de arquivos](#cache-de-arquivos)) |
 | `use_compact_os_for_windows` | `false` | Usa `compact /CompactOS:always` no `C:\Windows` (o mesmo que `--compact-os`) |
 
 Algoritmos: `XPRESS4K`, `XPRESS8K`, `XPRESS16K`, `LZX`. O XPRESS4K é o mais rápido para ler de volta; o LZX economiza mais espaço e combina com pastas mais lidas do que gravadas (jogos, programas instalados, arquivos guardados).
@@ -75,6 +76,26 @@ Regras de pastas que não existem, que estão excluídas ou que ficam dentro de 
 | `E:`, `F:` | LZX | |
 
 Unidades que não existem no computador aparecem como indisponíveis e são puladas. Rode `compact-runner.exe --dry-run` para ver o plano e os comandos exatos no seu computador.
+
+## Cache de arquivos
+
+Sem `/F`, o `compact.exe` pula arquivos que já estão compactados. Mas um arquivo que não comprime (áudio, vídeo, imagens, arquivos compactados, dados criptografados como o cache do Spotify) continua sem compressão, e toda execução lê esse arquivo e tenta de novo.
+
+O `compact-runner.cache.sqlite`, ao lado do `.exe`, registra cada arquivo que o `compact.exe` já tratou: tamanho, data de modificação, algoritmo e resultado. Na execução seguinte:
+
+- Um arquivo com o mesmo tamanho, a mesma data e o mesmo algoritmo não é enviado de novo. A compressão WOF não muda a data de modificação.
+- Só os arquivos novos ou alterados vão para o `compact.exe`, com o caminho de cada um, em lotes. Cada unidade continua com um `compact.exe` por vez.
+- Arquivos apagados saem do cache.
+
+O log da unidade mostra quantos arquivos foram pulados. O relatório final ganha a linha `Cache:`, e o relatório JSON traz `files_unchanged`.
+
+| Para | Faça |
+| --- | --- |
+| Enviar todos os arquivos de novo uma vez (o cache é regravado) | `--rescan` |
+| Desligar o cache | `file_cache = false` |
+| Começar do zero | Apague o `compact-runner.cache.sqlite` |
+
+`--force` (`/F`) e a opção `[3]` (`/U`) continuam rodando `compact /S` na pasta inteira e depois tiram essa pasta do cache. O cache não percebe um arquivo cuja compressão outra ferramenta mudou sem gravar nele: nesse caso, use `--rescan`. Com o cache ligado, as subpastas que são junctions também seguem o `skip_reparse_points`; antes, o `compact /S` entrava nelas. A decisão está registrada no [ADR 0007](../adr/0007-file-cache.md) (em inglês).
 
 ## Desfazer a compactação das pastas excluídas
 

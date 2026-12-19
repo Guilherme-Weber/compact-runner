@@ -774,6 +774,7 @@ mod tests {
                 skipped_excluded: vec![],
                 skipped_reparse: vec![],
                 files_compressed: 0,
+                files_unchanged: 0,
                 original_bytes: 0,
                 compressed_bytes: 0,
                 saved_bytes: 0,
