@@ -61,6 +61,24 @@ pub fn compact_output(data: &[u8]) {
         }
         let shown = printable(line);
         assert!(!shown.chars().any(char::is_control));
+        // File-list mode (file cache): each `compact.exe` call ends with its own summary, and
+        // closing the call must not change what the folder reports.
+        if line.trim_start().starts_with("The compression ratio") {
+            let totals = |a: &FolderParseAccumulator| {
+                (
+                    a.effective_files(),
+                    a.effective_original_bytes(),
+                    a.effective_compressed_bytes(),
+                )
+            };
+            let before = totals(&acc);
+            acc.finish_batch();
+            assert_eq!(
+                before,
+                totals(&acc),
+                "finish_batch changed the folder totals"
+            );
+        }
     }
     let ratio = acc.effective_ratio();
     assert!(ratio.is_finite() && ratio >= 0.0, "taxa efetiva {ratio}");

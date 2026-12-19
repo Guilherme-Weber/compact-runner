@@ -20,7 +20,7 @@ use tokio::time;
 use crate::discovery::DrivePlan;
 use crate::platform::{ChildJobObject, wait_console_stop};
 use crate::report::FinalReport;
-use crate::runner::{ActiveRun, RunStep};
+use crate::runner::{ActiveRun, CacheOptions, RunStep};
 
 pub use self::session::TerminalSession;
 use self::session::lower_code;
@@ -169,11 +169,12 @@ pub async fn run_tui(
     plans: Vec<DrivePlan>,
     elevated: bool,
     job: Arc<ChildJobObject>,
+    cache: &CacheOptions,
 ) -> Result<FinalReport> {
     let mut app = AppState::new(&plans, elevated);
     session.set_mouse(app.mouse_enabled);
 
-    let mut run = ActiveRun::start(plans, elevated, &job);
+    let mut run = ActiveRun::start(plans, elevated, &job, cache);
 
     let mut tick = time::interval(Duration::from_millis(120));
     let mut dirty = true;

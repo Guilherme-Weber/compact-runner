@@ -82,6 +82,20 @@ impl FolderTask {
         }
     }
 
+    /// Arguments for a file-list call (file cache): the paths follow, so no `/S` and no
+    /// `current_dir`. Only for `StandardExe` tasks; empty otherwise.
+    pub fn compact_file_args(&self) -> Vec<String> {
+        match self.mode {
+            CompactMode::StandardExe(alg) => vec![
+                "/C".to_owned(),
+                "/A".to_owned(),
+                "/I".to_owned(),
+                format!("/EXE:{}", alg.as_compact_arg()),
+            ],
+            CompactMode::CompactOs | CompactMode::UncompressExe => Vec::new(),
+        }
+    }
+
     pub fn display_command(&self) -> String {
         let args = self.compact_args().join(" ");
         match self.mode {

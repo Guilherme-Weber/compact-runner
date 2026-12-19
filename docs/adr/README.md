@@ -13,5 +13,6 @@ for decisions taken earlier; each gives the date the decision was taken.
 | [0004](0004-strict-portable-configuration.md) | Strict, portable configuration; an exclusion beats a folder rule |
 | [0005](0005-jiff-for-dates.md) | `jiff` replaces `chrono` for dates |
 | [0006](0006-english-text-as-translation-key.md) | English interface text is the translation key; pt-BR is a table |
+| [0007](0007-file-cache.md) | A file cache sends `compact.exe` only new or changed files |
 
 New record: copy the headings of an existing one, take the next number, and add it to this table.
