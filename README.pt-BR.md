@@ -39,6 +39,7 @@ O `compact-runner` compacta discos inteiros com o `compact.exe` do próprio Wind
 | Algoritmo diferente por disco e por pasta (`[[folders]]`) | Sim | Um comando por pasta |
 | Discos processados em paralelo | Sim, um `compact.exe` por disco | Um console por disco |
 | Ignora junctions e symlinks (`skip_reparse_points`) | Sim | Manual |
+| Não reenvia arquivos sem mudança que não comprimem (cache de arquivos) | Sim | Lê e tenta de novo a cada execução |
 | Progresso ao vivo por disco e relatório final (texto/JSON) | Sim | Saída bruta no console |
 | Descompactar exatamente o que a configuração exclui | Sim (`--uncompact-excluded`) | Manual |
 | Automatizável (`--run-all --no-tui --export`) | Sim | Sim |
@@ -103,6 +104,7 @@ Ao abrir, o `compact-runner` verifica atualizações em segundo plano e mostra o
 | `--run-all` / `--uncompact-excluded` | Pula o menu: compacta tudo / descompacta as pastas excluídas |
 | `--target-dir <pasta>` + `--algorithm` | Compacta só as subpastas de 1º nível de uma pasta |
 | `-f, --force` | Passa `/F` para recompactar arquivos já compactados |
+| `--rescan` | Ignora o cache de arquivos nesta execução: todos os arquivos vão de novo para o `compact.exe` |
 | `--compact-os` | Usa `compact /CompactOS:always` para `C:\Windows` |
 | `--no-tui` / `--no-update` | Saída linear / sem verificação de atualização |
 | `--export <arquivo>` | Salva o relatório final (`.json` para JSON, outra extensão para texto) |

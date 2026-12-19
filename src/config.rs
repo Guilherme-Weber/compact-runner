@@ -95,6 +95,9 @@ pub struct AppConfig {
     pub global_excludes: Vec<String>,
     #[serde(default = "default_true")]
     pub skip_reparse_points: bool,
+    /// File cache (ADR 0007): only new or changed files go to `compact.exe`.
+    #[serde(default = "default_true")]
+    pub file_cache: bool,
     #[serde(default)]
     pub use_compact_os_for_windows: bool,
     pub drives: Vec<DriveConfig>,

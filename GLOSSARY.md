@@ -54,6 +54,18 @@ Domain terms used in the code, the configuration guide and the architecture note
 - **System program path** (`system_program_path`): `compact.exe` is started by its System32 path,
   never by bare name (ADR 0003).
 
+## File cache
+
+- **File cache** (`FileCache`, `compact-runner.cache.sqlite`): per file, the size, last-write
+  time, algorithm and outcome `compact.exe` left it with (ADR 0007).
+- **Unchanged file** (`needs_compact`): a file whose size, last-write time and algorithm match
+  its cache entry. It is not sent to `compact.exe` again (`files_unchanged` in the report).
+- **Outcome** (`Outcome`): `Compressed`, `Incompressible` (tried, did not shrink) or
+  `AlreadyCompressed` (`compact.exe` printed nothing for it in a clean batch).
+- **File-list batch** (`split_batches`): explicit paths for one `compact.exe` call, without
+  `/S`, kept under `COMMAND_LINE_BUDGET` (30,000 UTF-16 units). One folder can take several.
+- **Rescan** (`--rescan`): one run that ignores the cache and rewrites it.
+
 ## Reporting
 
 - **Report** (`FinalReport`, `DriveReport`, `FolderReport`): the result of a run, per drive and

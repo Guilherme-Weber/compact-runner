@@ -1,6 +1,7 @@
 // `unsafe` is limited to the Win32 adapters (`platform`, `winhttp`) and the fuzz crash hook.
 #![deny(unsafe_code)]
 
+mod cache;
 mod cli;
 mod config;
 mod discovery;
@@ -29,6 +30,7 @@ use anyhow::{Result, bail};
 use clap::Parser;
 use jiff::ZonedDateTime;
 
+use crate::cache::FileCache;
 use crate::cli::{CliArgs, LaunchMode};
 use crate::config::{AppConfig, DEFAULT_CONFIG_FILENAME, exe_config_path};
 use crate::discovery::{DrivePlan, PlanRequest, RunMode, plan_run};
@@ -38,7 +40,7 @@ use crate::platform::{
     reset_console_stop, wait_console_stop,
 };
 use crate::report::{FinalReport, FolderStatus, format_bytes, format_duration};
-use crate::runner::{ActiveRun, RunStep, RunnerEvent};
+use crate::runner::{ActiveRun, CacheOptions, RunStep, RunnerEvent};
 use crate::tui::TerminalSession;
 use crate::tui::menu::MenuOutcome;
 
@@ -81,7 +83,7 @@ pub async fn run() -> Result<ExitCode> {
         LaunchMode::InitConfig => unreachable!("handled above"),
         LaunchMode::DryRun => {
             let plans = plan_run(plan_request_from_args(&args), &cfg)?;
-            print_dry_run(&plans, cfg_source.as_deref(), elevated);
+            print_dry_run(&plans, cfg_source.as_deref(), elevated, cfg.file_cache);
             return Ok(ExitCode::SUCCESS);
         }
         LaunchMode::NonInteractiveError => {
@@ -170,13 +172,15 @@ pub async fn run() -> Result<ExitCode> {
         bail!("{}", tr("No drive or folder selected to run."));
     }
 
+    let mut plans = plans;
+    let cache = open_file_cache(&cfg, args.rescan, &mut plans);
     let job = Arc::new(ChildJobObject::new()?);
 
     let report = if use_plain {
-        run_plain(plans, elevated, &job).await
+        run_plain(plans, elevated, &job, &cache).await
     } else {
         let mut s = session.take().expect("TUI session initialized");
-        let res = tui::run_tui(&mut s, plans, elevated, job).await;
+        let res = tui::run_tui(&mut s, plans, elevated, job, &cache).await;
         s.close().await;
         res?
     };
@@ -195,6 +199,36 @@ pub async fn run() -> Result<ExitCode> {
     } else {
         Ok(ExitCode::SUCCESS)
     }
+}
+
+/// Opens the file cache next to the executable (ADR 0007). A cache that cannot be opened
+/// (another program's file, another layout, locked) turns it off for this run with a warning on
+/// the first available drive: the run itself goes on as before the cache existed.
+fn open_file_cache(cfg: &AppConfig, rescan: bool, plans: &mut [DrivePlan]) -> CacheOptions {
+    let mut options = CacheOptions {
+        cache: None,
+        rescan,
+        skip_reparse: cfg.skip_reparse_points,
+    };
+    if !cfg.file_cache {
+        return options;
+    }
+    let Some(path) = cache::exe_cache_path() else {
+        return options;
+    };
+    match FileCache::open(&path) {
+        Ok(store) => options.cache = Some(Arc::new(store)),
+        Err(err) => {
+            if let Some(plan) = plans.iter_mut().find(|p| p.available) {
+                plan.warnings.push(trf!(
+                    "File cache off for this run ({0}: {1}): folders go to compact.exe whole",
+                    path.display(),
+                    err
+                ));
+            }
+        }
+    }
+    options
 }
 
 fn plan_request_from_args(args: &CliArgs) -> PlanRequest<'_> {
@@ -216,7 +250,12 @@ fn plan_request_from_args(args: &CliArgs) -> PlanRequest<'_> {
     }
 }
 
-fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elevated: bool) {
+fn print_dry_run(
+    plans: &[DrivePlan],
+    cfg_source: Option<&std::path::Path>,
+    elevated: bool,
+    file_cache: bool,
+) {
     println!("================================================================================");
     println!(
         "{}",
@@ -234,6 +273,14 @@ fn print_dry_run(plans: &[DrivePlan], cfg_source: Option<&std::path::Path>, elev
             yes_no(elevated),
         )
     );
+    if file_cache {
+        println!(
+            "{}",
+            tr(
+                " File cache: on. Each compress command below covers its folder, but only new or changed files go to compact.exe (as file lists)"
+            )
+        );
+    }
 
     let mut total_folders = 0usize;
     for plan in plans {
@@ -329,6 +376,7 @@ async fn run_plain(
     plans: Vec<DrivePlan>,
     elevated: bool,
     job: &Arc<ChildJobObject>,
+    cache: &CacheOptions,
 ) -> FinalReport {
     println!(
         "{}",
@@ -354,7 +402,7 @@ async fn run_plain(
         }
     }
 
-    let mut run = ActiveRun::start(plans, elevated, job);
+    let mut run = ActiveRun::start(plans, elevated, job, cache);
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
     let mut ctrl_c_armed = true;

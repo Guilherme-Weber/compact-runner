@@ -203,7 +203,18 @@ pub fn parse_localized_u64(token: &str) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
-/// Accumulates live and final metrics for a single `compact.exe` invocation.
+/// Totals of the `compact.exe` batches already finished for one folder (file-list mode, used by
+/// the file cache: one folder can take several `compact.exe` calls).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BatchTotals {
+    pub batches: u64,
+    pub files: u64,
+    pub original_bytes: u64,
+    pub compressed_bytes: u64,
+}
+
+/// Accumulates live and final metrics for one folder: a single `compact.exe` invocation, or
+/// several when the folder is sent in batches ([`Self::finish_batch`]).
 #[derive(Debug, Default, Clone)]
 pub struct FolderParseAccumulator {
     pub current_subdir: String,
@@ -218,6 +229,7 @@ pub struct FolderParseAccumulator {
     pub summary_original_bytes: Option<u64>,
     pub summary_compressed_bytes: Option<u64>,
     pub summary_ratio: Option<f64>,
+    pub finished_batches: BatchTotals,
 }
 
 impl FolderParseAccumulator {
@@ -270,8 +282,37 @@ impl FolderParseAccumulator {
         self.error_count = self.error_count.saturating_add(count);
     }
 
+    /// Closes the current `compact.exe` call: its totals move into [`Self::finished_batches`]
+    /// and the next call starts from zero (its summary describes only itself). Errors, the
+    /// visited count and the current folder carry on.
+    pub fn finish_batch(&mut self) {
+        let done = &mut self.finished_batches;
+        done.batches = done.batches.saturating_add(1);
+        done.files = done
+            .files
+            .saturating_add(self.summary_files.unwrap_or(self.live_files_compressed));
+        done.original_bytes = done.original_bytes.saturating_add(
+            self.summary_original_bytes
+                .unwrap_or(self.live_original_bytes),
+        );
+        done.compressed_bytes = done.compressed_bytes.saturating_add(
+            self.summary_compressed_bytes
+                .unwrap_or(self.live_compressed_bytes),
+        );
+        self.live_files_compressed = 0;
+        self.live_original_bytes = 0;
+        self.live_compressed_bytes = 0;
+        self.summary_files = None;
+        self.summary_directories = None;
+        self.summary_original_bytes = None;
+        self.summary_compressed_bytes = None;
+        self.summary_ratio = None;
+    }
+
     pub fn effective_files(&self) -> u64 {
-        self.summary_files.unwrap_or(self.live_files_compressed)
+        self.finished_batches
+            .files
+            .saturating_add(self.summary_files.unwrap_or(self.live_files_compressed))
     }
 
     pub fn effective_directories(&self) -> u64 {
@@ -279,13 +320,17 @@ impl FolderParseAccumulator {
     }
 
     pub fn effective_original_bytes(&self) -> u64 {
-        self.summary_original_bytes
-            .unwrap_or(self.live_original_bytes)
+        self.finished_batches.original_bytes.saturating_add(
+            self.summary_original_bytes
+                .unwrap_or(self.live_original_bytes),
+        )
     }
 
     pub fn effective_compressed_bytes(&self) -> u64 {
-        self.summary_compressed_bytes
-            .unwrap_or(self.live_compressed_bytes)
+        self.finished_batches.compressed_bytes.saturating_add(
+            self.summary_compressed_bytes
+                .unwrap_or(self.live_compressed_bytes),
+        )
     }
 
     pub fn effective_saved_bytes(&self) -> u64 {
@@ -294,7 +339,9 @@ impl FolderParseAccumulator {
     }
 
     pub fn effective_ratio(&self) -> f64 {
-        if let Some(r) = self.summary_ratio {
+        if self.finished_batches.batches == 0
+            && let Some(r) = self.summary_ratio
+        {
             return r;
         }
         let orig = self.effective_original_bytes();
@@ -310,6 +357,44 @@ impl FolderParseAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batches_add_up_and_each_summary_counts_once() {
+        let first = "\
+ Compressing files in C:\\x\\
+
+a.txt                   1000 :      100 = 10,0 to 1 [OK]
+
+1 files within 1 directories were compressed.
+1.000 total bytes of data are stored in 100 bytes.
+The compression ratio is 10,0 to 1.
+";
+        let second = "\
+ Compressing files in C:\\x\\
+
+song.ogg                 500 :      500 = 1,0 to 1 [OK]
+locked.sys [ERR]
+";
+        let mut acc = FolderParseAccumulator::default();
+        for line in first.lines() {
+            acc.ingest(line);
+        }
+        acc.finish_batch();
+        for line in second.lines() {
+            acc.ingest(line);
+        }
+        // Second batch has no summary yet: its live counts add to the first batch's summary.
+        assert_eq!(acc.effective_files(), 2);
+        assert_eq!(acc.effective_original_bytes(), 1500);
+        assert_eq!(acc.effective_compressed_bytes(), 600);
+        acc.finish_batch();
+        assert_eq!(acc.finished_batches.batches, 2);
+        assert_eq!(acc.effective_files(), 2);
+        assert_eq!(acc.effective_saved_bytes(), 900);
+        assert!((acc.effective_ratio() - 2.5).abs() < 1e-9);
+        assert_eq!(acc.error_count, 1);
+        assert_eq!(acc.live_dirs_visited, 2);
+    }
 
     #[test]
     fn parses_real_windows_en_us_with_pt_br_number_format() {

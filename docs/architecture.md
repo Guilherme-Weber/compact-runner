@@ -11,7 +11,8 @@
 | `config` | `compact-runner.toml` schema, defaults, and validation (`deny_unknown_fields`) |
 | `discovery` | Builds one `DrivePlan` per drive: first-level folders, nested exclusions, `[[folders]]` splits, junctions, warnings. File system access goes through a trait, so planning is tested without touching disks |
 | `runner` | One async worker per drive; spawns `compact.exe`, counts subfolders for the progress bar, streams `RunnerEvent`s, builds the `FinalReport` |
-| `parser` | Parses `compact.exe` output lines, including localized numbers (`1.048.576`, `2,0 to 1`) |
+| `cache` | File cache (ADR 0007): SQLite next to the `.exe`, the folder walk, which files are unchanged, command-line batches, and what `compact.exe` did with each file |
+| `parser` | Parses `compact.exe` output lines, including localized numbers (`1.048.576`, `2,0 to 1`); adds up the batches of one folder |
 | `report` | Report types, text and JSON export, byte and duration formatting |
 | `update` | Auto-updater policy: release JSON, URL and size limits, SHA-256, ZIP extraction, atomic swap |
 | `winhttp` | HTTPS transport for the updater (WinHTTP, one GET per call) |
@@ -28,6 +29,7 @@
 3. The start menu (or `--run-all`, `--uncompact-excluded`, `--dry-run`) picks the mode, and `discovery::plan_run` builds the plans.
 4. `runner` starts one worker per drive. Each worker runs its folders in order, one `compact.exe` at a time, so drives run in parallel and a single disk never has two compressions competing for it.
 5. For every folder, a background count of subfolders feeds the `96/412 · 316 left` progress, while `compact.exe` output is parsed line by line. Lines are flushed to the UI in bounded batches per tick, so a folder with millions of files cannot flood the channel.
+   With the file cache (`file_cache = true`, the default) a compress task without `/F` first walks the folder, asks the cache which files are unchanged, and runs `compact.exe` on the rest as explicit paths, in batches that fit one command line. The progress then counts files sent. After each batch the runner records each file. A file `compact.exe` did not print counts as already compressed, but only after a clean batch (exit 0, no errors, not cancelled). `/U`, `/F` and `/CompactOS` still run one `compact /S` and then drop the folder from the cache. If the walk or the cache fails, the folder goes to `compact /S` whole.
 6. Free space is read before and after each drive (`GetDiskFreeSpaceExW`). The final report shows both the savings reported by `compact.exe` and the measured change in free space.
 
 ## Child processes and cancellation

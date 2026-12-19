@@ -1,16 +1,23 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::future::Future;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::ZonedDateTime;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::cache::{
+    COMMAND_LINE_BUDGET, CacheError, FileCache, ListedFile, batch_outcomes, split_batches,
+    walk_files,
+};
+use crate::config::{Algorithm, normalize_path_key};
 use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_incremental};
 use crate::i18n::{tr, trf};
 use crate::parser::{FolderParseAccumulator, ParsedLine};
@@ -107,11 +114,16 @@ pub struct ActiveRun {
 }
 
 impl ActiveRun {
-    pub fn start(plans: Vec<DrivePlan>, elevated: bool, job: &Arc<ChildJobObject>) -> Self {
+    pub fn start(
+        plans: Vec<DrivePlan>,
+        elevated: bool,
+        job: &Arc<ChildJobObject>,
+        cache: &CacheOptions,
+    ) -> Self {
         let drive_count = plans.len();
         let (tx, rx) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
-        let workers = spawn_drive_workers(plans, &tx, &cancel, job);
+        let workers = spawn_drive_workers(plans, &tx, &cancel, job, cache);
 
         Self {
             started_at_wall: ZonedDateTime::now(),
@@ -195,6 +207,7 @@ fn spawn_drive_workers(
     tx: &mpsc::UnboundedSender<RunnerEvent>,
     cancel: &CancellationToken,
     job: &Arc<ChildJobObject>,
+    cache: &CacheOptions,
 ) -> JoinSet<(usize, DriveReport)> {
     let mut set = JoinSet::new();
 
@@ -202,9 +215,18 @@ fn spawn_drive_workers(
         let tx_clone = tx.clone();
         let cancel_clone = cancel.clone();
         let job_clone = Arc::clone(job);
+        let cache_clone = cache.clone();
 
         set.spawn(async move {
-            let report = run_drive_worker(drive_idx, plan, tx_clone, cancel_clone, job_clone).await;
+            let report = run_drive_worker(
+                drive_idx,
+                plan,
+                tx_clone,
+                cancel_clone,
+                job_clone,
+                cache_clone,
+            )
+            .await;
             (drive_idx, report)
         });
     }
@@ -218,6 +240,7 @@ async fn run_drive_worker(
     tx: mpsc::UnboundedSender<RunnerEvent>,
     cancel: CancellationToken,
     job: Arc<ChildJobObject>,
+    cache: CacheOptions,
 ) -> DriveReport {
     let drive_start = Instant::now();
     let alg_label = plan.mode.to_string();
@@ -234,6 +257,7 @@ async fn run_drive_worker(
             skipped_excluded: plan.skipped_excluded,
             skipped_reparse: plan.skipped_reparse,
             files_compressed: 0,
+            files_unchanged: 0,
             original_bytes: 0,
             compressed_bytes: 0,
             saved_bytes: 0,
@@ -259,6 +283,7 @@ async fn run_drive_worker(
     let mut folders_failed = 0usize;
     let mut folders_cancelled = 0usize;
     let mut total_files = 0u64;
+    let mut total_unchanged = 0u64;
     let mut total_orig = 0u64;
     let mut total_comp = 0u64;
     let mut total_saved = 0u64;
@@ -277,7 +302,7 @@ async fn run_drive_worker(
             command: task.display_command(),
         });
 
-        let folder_report = run_single_folder(drive_idx, task, &tx, &cancel, &job).await;
+        let folder_report = run_single_folder(drive_idx, task, &tx, &cancel, &job, &cache).await;
 
         match &folder_report.status {
             FolderStatus::Completed => folders_completed += 1,
@@ -286,6 +311,7 @@ async fn run_drive_worker(
         }
 
         total_files = total_files.saturating_add(folder_report.files_compressed);
+        total_unchanged = total_unchanged.saturating_add(folder_report.files_unchanged);
         total_orig = total_orig.saturating_add(folder_report.original_bytes);
         total_comp = total_comp.saturating_add(folder_report.compressed_bytes);
         total_saved = total_saved.saturating_add(folder_report.saved_bytes);
@@ -321,6 +347,7 @@ async fn run_drive_worker(
         skipped_excluded: plan.skipped_excluded,
         skipped_reparse: plan.skipped_reparse,
         files_compressed: total_files,
+        files_unchanged: total_unchanged,
         original_bytes: total_orig,
         compressed_bytes: total_comp,
         saved_bytes: total_saved,
@@ -347,11 +374,59 @@ enum ProcessExit {
     WaitFailed,
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the only compact.exe spawn; the child joins the Job Object right after"
-)]
+/// File cache settings of a run (ADR 0007).
+#[derive(Clone, Default)]
+pub struct CacheOptions {
+    /// `None`: the cache is off (`file_cache = false`) or could not be opened.
+    pub cache: Option<Arc<FileCache>>,
+    /// Ignores the cached entries this run (every file goes to `compact.exe`) and rewrites them.
+    pub rescan: bool,
+    /// Same as the configuration's `skip_reparse_points`, for subfolders found by the walk.
+    pub skip_reparse: bool,
+}
+
 async fn run_single_folder(
+    drive_idx: usize,
+    task: &FolderTask,
+    tx: &mpsc::UnboundedSender<RunnerEvent>,
+    cancel: &CancellationToken,
+    job: &Arc<ChildJobObject>,
+    cache: &CacheOptions,
+) -> FolderReport {
+    if let (Some(store), CompactMode::StandardExe(alg)) = (&cache.cache, task.mode)
+        && !task.force
+        && let Some(report) =
+            run_folder_cached(drive_idx, task, alg, store, cache, tx, cancel, job).await
+    {
+        return report;
+    }
+
+    let report = run_folder_whole(drive_idx, task, tx, cancel, job).await;
+
+    // `/F` and `/U` change the compression without changing the last-write time: the entries
+    // of this folder no longer say what is on disk.
+    if let Some(store) = &cache.cache
+        && (task.force || matches!(task.mode, CompactMode::UncompressExe))
+    {
+        let store = Arc::clone(store);
+        let key = normalize_path_key(&task.path.to_string_lossy());
+        let forgotten = tokio::task::spawn_blocking(move || store.forget_under(&key)).await;
+        if let Ok(Err(err)) = forgotten {
+            warn_cache(drive_idx, tx, &err);
+        }
+    }
+    report
+}
+
+fn warn_cache(drive_idx: usize, tx: &mpsc::UnboundedSender<RunnerEvent>, err: &CacheError) {
+    let _ = tx.send(RunnerEvent::Warning {
+        drive_idx,
+        message: trf!("File cache: {0}", err),
+    });
+}
+
+/// One `compact /S` call for the whole folder (no cache, `/F`, `/U` or `/CompactOS`).
+async fn run_folder_whole(
     drive_idx: usize,
     task: &FolderTask,
     tx: &mpsc::UnboundedSender<RunnerEvent>,
@@ -359,7 +434,6 @@ async fn run_single_folder(
     job: &Arc<ChildJobObject>,
 ) -> FolderReport {
     let start = Instant::now();
-    let alg_name = task.mode.to_string();
 
     // Count subdirectories concurrently so compact.exe starts immediately with zero delay.
     let count_cancel = cancel.child_token();
@@ -401,51 +475,77 @@ async fn run_single_folder(
         None
     };
 
-    // Absolute System32 path: a bare name would also search the folder of compact-runner.exe.
-    let spawned = system_program_path("compact.exe").and_then(|program| {
-        let mut cmd = Command::new(program);
-        cmd.args(task.compact_args())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        if walks_tree {
-            cmd.current_dir(&task.path);
-        }
-
-        #[cfg(windows)]
-        {
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        cmd.spawn()
-    });
-
-    let mut child = match spawned {
+    let args: Vec<OsString> = task
+        .compact_args()
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let current_dir = walks_tree.then_some(task.path.as_path());
+    let mut child = match spawn_compact(&args, current_dir, drive_idx, tx, job) {
         Ok(c) => c,
         Err(err) => {
             count_cancel.cancel();
             if let Some(h) = counter_handle {
                 let _ = h.await;
             }
-            return FolderReport {
-                drive_label: task.drive_label.clone(),
-                folder_name: task.name.clone(),
-                path: task.path.clone(),
-                algorithm: alg_name,
-                files_compressed: 0,
-                directories_scanned: 0,
-                original_bytes: 0,
-                compressed_bytes: 0,
-                saved_bytes: 0,
-                compression_ratio: 1.0,
-                error_count: 1,
-                duration_secs: start.elapsed().as_secs_f64(),
-                status: FolderStatus::Failed(trf!("Could not start compact.exe: {0}", err)),
-            };
+            return spawn_failed_report(task, start, &err);
         }
     };
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    execute_folder_streams(
+        drive_idx,
+        task,
+        stdout,
+        stderr,
+        tx,
+        cancel,
+        start,
+        move |was_cancelled| async move {
+            let end = finish_child(&mut child, was_cancelled, cancel).await;
+
+            // Stop the background directory counter immediately once compact.exe finishes.
+            count_cancel.cancel();
+            if let Some(h) = counter_handle {
+                let _ = h.await;
+            }
+
+            end
+        },
+    )
+    .await
+}
+
+/// Starts `compact.exe` by its System32 path and puts it in the Job Object.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the only compact.exe spawn; the child joins the Job Object right after"
+)]
+fn spawn_compact(
+    args: &[OsString],
+    current_dir: Option<&Path>,
+    drive_idx: usize,
+    tx: &mpsc::UnboundedSender<RunnerEvent>,
+    job: &Arc<ChildJobObject>,
+) -> std::io::Result<Child> {
+    // Absolute System32 path: a bare name would also search the folder of compact-runner.exe.
+    let program = system_program_path("compact.exe")?;
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(dir) = current_dir {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn()?;
 
     // A child that already exited (empty folder) also fails to join the job: warn only when
     // compact.exe is still running, because then it would outlive a crashed compact-runner.
@@ -462,49 +562,302 @@ async fn run_single_folder(
             ),
         });
     }
+    Ok(child)
+}
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    execute_folder_streams(
-        drive_idx,
-        task,
-        stdout,
-        stderr,
-        tx,
-        cancel,
-        start,
-        move |mut was_cancelled| async move {
-            let exit = if was_cancelled {
+/// Waits for `compact.exe` (or kills it on cancellation). Returns `(was_cancelled, exit)`.
+async fn finish_child(
+    child: &mut Child,
+    mut was_cancelled: bool,
+    cancel: &CancellationToken,
+) -> (bool, ProcessExit) {
+    let exit = if was_cancelled {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        ProcessExit::WaitFailed
+    } else {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                was_cancelled = true;
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 ProcessExit::WaitFailed
-            } else {
-                tokio::select! {
-                    _ = cancel.cancelled() => {
-                        was_cancelled = true;
-                        let _ = child.kill().await;
-                        let _ = child.wait().await;
-                        ProcessExit::WaitFailed
-                    }
-                    status = child.wait() => match status {
-                        Ok(st) if st.success() => ProcessExit::Success,
-                        Ok(st) => ProcessExit::Code(st.code()),
-                        Err(_) => ProcessExit::WaitFailed,
-                    }
-                }
-            };
-
-            // Stop the background directory counter immediately once compact.exe finishes.
-            count_cancel.cancel();
-            if let Some(h) = counter_handle {
-                let _ = h.await;
             }
+            status = child.wait() => match status {
+                Ok(st) if st.success() => ProcessExit::Success,
+                Ok(st) => ProcessExit::Code(st.code()),
+                Err(_) => ProcessExit::WaitFailed,
+            }
+        }
+    };
+    (was_cancelled, exit)
+}
 
-            (was_cancelled, exit)
-        },
-    )
-    .await
+fn spawn_failed_report(task: &FolderTask, start: Instant, err: &std::io::Error) -> FolderReport {
+    FolderReport {
+        drive_label: task.drive_label.clone(),
+        folder_name: task.name.clone(),
+        path: task.path.clone(),
+        algorithm: task.mode.to_string(),
+        files_compressed: 0,
+        files_unchanged: 0,
+        directories_scanned: 0,
+        original_bytes: 0,
+        compressed_bytes: 0,
+        saved_bytes: 0,
+        compression_ratio: 1.0,
+        error_count: 1,
+        duration_secs: start.elapsed().as_secs_f64(),
+        status: FolderStatus::Failed(trf!("Could not start compact.exe: {0}", err)),
+    }
+}
+
+/// Folder with the file cache: walks it, sends `compact.exe` only the new or changed files
+/// (explicit paths, in batches that fit one command line) and records what it did with each.
+/// `None` when the walk or the cache read fails: the caller then runs `compact /S` on the
+/// whole folder as before.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same context as run_single_folder plus the cache"
+)]
+async fn run_folder_cached(
+    drive_idx: usize,
+    task: &FolderTask,
+    alg: Algorithm,
+    store: &Arc<FileCache>,
+    opts: &CacheOptions,
+    tx: &mpsc::UnboundedSender<RunnerEvent>,
+    cancel: &CancellationToken,
+    job: &Arc<ChildJobObject>,
+) -> Option<FolderReport> {
+    let start = Instant::now();
+    let algorithm = alg.to_string();
+    let folder_key = normalize_path_key(&task.path.to_string_lossy());
+
+    // Walk and classify off the async threads: both read the disk.
+    let (walk, classified) = {
+        let root = task.path.clone();
+        let recursive = task.recursive;
+        let skip_reparse = opts.skip_reparse;
+        let rescan = opts.rescan;
+        let token = cancel.child_token();
+        let store = Arc::clone(store);
+        let algorithm = algorithm.clone();
+        let folder_key = folder_key.clone();
+        let joined = tokio::task::spawn_blocking(move || {
+            let walk = match walk_files(&root, recursive, skip_reparse, &token) {
+                Ok(Some(walk)) => walk,
+                Ok(None) => return Ok(None),
+                Err(_) => return Err(None),
+            };
+            match store.classify(&walk.files, &algorithm, &folder_key, recursive, rescan) {
+                Ok(classified) => Ok(Some((walk, classified))),
+                Err(err) => Err(Some(err)),
+            }
+        })
+        .await
+        .ok()?;
+        match joined {
+            Ok(Some(found)) => found,
+            Ok(None) => return Some(cancelled_report(task, start)),
+            Err(None) => return None,
+            Err(Some(err)) => {
+                warn_cache(drive_idx, tx, &err);
+                return None;
+            }
+        }
+    };
+
+    if !classified.stale.is_empty() {
+        let store = Arc::clone(store);
+        let stale = classified.stale;
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.forget(&stale)).await {
+            warn_cache(drive_idx, tx, &err);
+        }
+    }
+
+    let unchanged = classified.unchanged;
+    let directories = walk.directories;
+    let pending: Vec<ListedFile> = {
+        let mut keep = vec![false; walk.files.len()];
+        for idx in classified.pending {
+            keep[idx] = true;
+        }
+        walk.files
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(file, keep)| keep.then_some(file))
+            .collect()
+    };
+
+    let _ = tx.send(RunnerEvent::FolderDirCount {
+        drive_idx,
+        dirs_total: pending.len() as u64,
+        counting_done: true,
+    });
+    send_info(
+        drive_idx,
+        tx,
+        trf!(
+            "File cache: {0} unchanged file(s) skipped, {1} to compact",
+            unchanged,
+            pending.len()
+        ),
+    );
+
+    let mut acc = FolderParseAccumulator::default();
+    let mut status = FolderStatus::Completed;
+    let mut record_failed = false;
+    let base_args: Vec<OsString> = task
+        .compact_file_args()
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+
+    for range in split_batches(&pending, COMMAND_LINE_BUDGET) {
+        if cancel.is_cancelled() {
+            status = FolderStatus::Cancelled;
+            break;
+        }
+        let batch = &pending[range];
+        let mut args = base_args.clone();
+        args.extend(batch.iter().map(|f| f.path.clone().into_os_string()));
+
+        let mut child = match spawn_compact(&args, None, drive_idx, tx, job) {
+            Ok(c) => c,
+            Err(err) => {
+                let mut report = spawn_failed_report(task, start, &err);
+                report.files_unchanged = unchanged;
+                return Some(report);
+            }
+        };
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let mut reported = HashMap::new();
+        let end =
+            stream_compact_output(
+                drive_idx,
+                stdout,
+                stderr,
+                tx,
+                cancel,
+                &mut acc,
+                Some(&mut reported),
+                move |was_cancelled| async move {
+                    finish_child(&mut child, was_cancelled, cancel).await
+                },
+            )
+            .await;
+
+        let batch_status = folder_status(&end, acc.summary_files.is_some());
+        let clean =
+            matches!(end.exit, ProcessExit::Success) && !end.was_cancelled && end.new_errors == 0;
+        let keys: Vec<&str> = batch.iter().map(|f| f.key.as_str()).collect();
+        let outcomes = batch_outcomes(&keys, &reported, clean);
+        acc.finish_batch();
+
+        let to_record = batch.to_vec();
+        let store = Arc::clone(store);
+        let algorithm = algorithm.clone();
+        let recorded =
+            tokio::task::spawn_blocking(move || store.record(&to_record, &outcomes, &algorithm))
+                .await;
+        if let Ok(Err(err)) = recorded
+            && !record_failed
+        {
+            record_failed = true;
+            warn_cache(drive_idx, tx, &err);
+        }
+
+        match batch_status {
+            FolderStatus::Completed => {}
+            FolderStatus::Cancelled => {
+                status = FolderStatus::Cancelled;
+                break;
+            }
+            failed @ FolderStatus::Failed(_) => status = failed,
+        }
+    }
+
+    Some(FolderReport {
+        drive_label: task.drive_label.clone(),
+        folder_name: task.name.clone(),
+        path: task.path.clone(),
+        algorithm,
+        files_compressed: acc.effective_files(),
+        files_unchanged: unchanged,
+        directories_scanned: directories,
+        original_bytes: acc.effective_original_bytes(),
+        compressed_bytes: acc.effective_compressed_bytes(),
+        saved_bytes: acc.effective_saved_bytes(),
+        compression_ratio: acc.effective_ratio(),
+        error_count: acc.error_count,
+        duration_secs: start.elapsed().as_secs_f64(),
+        status,
+    })
+}
+
+fn cancelled_report(task: &FolderTask, start: Instant) -> FolderReport {
+    FolderReport {
+        drive_label: task.drive_label.clone(),
+        folder_name: task.name.clone(),
+        path: task.path.clone(),
+        algorithm: task.mode.to_string(),
+        files_compressed: 0,
+        files_unchanged: 0,
+        directories_scanned: 0,
+        original_bytes: 0,
+        compressed_bytes: 0,
+        saved_bytes: 0,
+        compression_ratio: 1.0,
+        error_count: 0,
+        duration_secs: start.elapsed().as_secs_f64(),
+        status: FolderStatus::Cancelled,
+    }
+}
+
+/// One informational line in the drive's log box.
+fn send_info(drive_idx: usize, tx: &mpsc::UnboundedSender<RunnerEvent>, text: String) {
+    let mut log_lines = VecDeque::with_capacity(1);
+    log_lines.push_back(CompactLogLine {
+        text,
+        kind: CompactLogKind::Info,
+    });
+    let _ = tx.send(RunnerEvent::FolderProgress {
+        drive_idx,
+        current_subdir: String::new(),
+        last_file: String::new(),
+        live_dirs_visited: 0,
+        live_files: 0,
+        live_saved_bytes: 0,
+        live_errors: 0,
+        log_lines,
+    });
+}
+
+/// How one `compact.exe` call ended.
+struct StreamEnd {
+    was_cancelled: bool,
+    exit: ProcessExit,
+    /// `[ERR]` lines and stderr lines of this call.
+    new_errors: u64,
+}
+
+fn folder_status(end: &StreamEnd, has_summary: bool) -> FolderStatus {
+    if end.was_cancelled {
+        return FolderStatus::Cancelled;
+    }
+    match end.exit {
+        // compact.exe with /I may exit non-zero if locked files were skipped while others succeeded.
+        ProcessExit::Success => FolderStatus::Completed,
+        ProcessExit::Code(_) if has_summary => FolderStatus::Completed,
+        ProcessExit::Code(code) => {
+            FolderStatus::Failed(trf!("compact.exe returned code {0}", format!("{code:?}")))
+        }
+        ProcessExit::WaitFailed => {
+            FolderStatus::Failed(tr("Could not wait for compact.exe").to_owned())
+        }
+    }
 }
 
 #[expect(
@@ -527,7 +880,80 @@ where
     F: FnOnce(bool) -> Fut,
     Fut: Future<Output = (bool, ProcessExit)>,
 {
-    let alg_name = task.mode.to_string();
+    let mut acc = FolderParseAccumulator::default();
+    let end = stream_compact_output(
+        drive_idx,
+        stdout,
+        stderr,
+        tx,
+        cancel,
+        &mut acc,
+        None,
+        finish_process,
+    )
+    .await;
+    let status = folder_status(&end, acc.summary_files.is_some());
+
+    FolderReport {
+        drive_label: task.drive_label.clone(),
+        folder_name: task.name.clone(),
+        path: task.path.clone(),
+        algorithm: task.mode.to_string(),
+        files_compressed: acc.effective_files(),
+        files_unchanged: 0,
+        directories_scanned: acc.effective_directories(),
+        original_bytes: acc.effective_original_bytes(),
+        compressed_bytes: acc.effective_compressed_bytes(),
+        saved_bytes: acc.effective_saved_bytes(),
+        compression_ratio: acc.effective_ratio(),
+        error_count: acc.error_count,
+        duration_secs: start.elapsed().as_secs_f64(),
+        status,
+    }
+}
+
+fn send_progress(
+    drive_idx: usize,
+    tx: &mpsc::UnboundedSender<RunnerEvent>,
+    acc: &FolderParseAccumulator,
+    log_lines: VecDeque<CompactLogLine>,
+) {
+    let _ = tx.send(RunnerEvent::FolderProgress {
+        drive_idx,
+        current_subdir: acc.current_subdir.clone(),
+        last_file: acc.last_file.clone(),
+        live_dirs_visited: acc.live_dirs_visited,
+        live_files: acc.effective_files(),
+        live_saved_bytes: acc.effective_saved_bytes(),
+        live_errors: acc.error_count,
+        log_lines,
+    });
+}
+
+/// Reads one `compact.exe` call: parses stdout into `acc`, drains stderr, sends progress in
+/// bounded batches. With `reported`, also collects `(original, compressed)` bytes per file key
+/// (file-list mode: each file comes after a `Compressing files in <folder>` line).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal stream reader shared by the whole-folder and the file-list runs"
+)]
+async fn stream_compact_output<O, E, F, Fut>(
+    drive_idx: usize,
+    stdout: Option<O>,
+    stderr: Option<E>,
+    tx: &mpsc::UnboundedSender<RunnerEvent>,
+    cancel: &CancellationToken,
+    acc: &mut FolderParseAccumulator,
+    mut reported: Option<&mut HashMap<String, (u64, u64)>>,
+    finish_process: F,
+) -> StreamEnd
+where
+    O: AsyncRead + Unpin,
+    E: AsyncRead + Unpin + Send + 'static,
+    F: FnOnce(bool) -> Fut,
+    Fut: Future<Output = (bool, ProcessExit)>,
+{
+    let errors_before = acc.error_count;
 
     // Drain stderr concurrently so the child can never block on a full pipe,
     // and collect error messages to surface inside the drive's log box.
@@ -560,11 +986,10 @@ where
         (err_count, err_lines)
     });
 
-    let mut acc = FolderParseAccumulator::default();
-    let mut was_cancelled = false;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let emit_interval = Duration::from_millis(60);
     let mut pending_logs: VecDeque<CompactLogLine> = VecDeque::with_capacity(MAX_BATCH_LINES);
+    let mut was_cancelled = false;
 
     if let Some(out_pipe) = stdout {
         let mut reader = BufReader::new(out_pipe);
@@ -586,6 +1011,20 @@ where
                                 continue;
                             }
                             let parsed = acc.ingest(&trimmed);
+                            if let (
+                                Some(map),
+                                ParsedLine::FileCompressed {
+                                    name,
+                                    original_bytes,
+                                    compressed_bytes,
+                                },
+                            ) = (reported.as_deref_mut(), &parsed)
+                            {
+                                map.insert(
+                                    reported_file_key(&acc.current_subdir, name),
+                                    (*original_bytes, *compressed_bytes),
+                                );
+                            }
                             let kind = classify_log_kind(&parsed);
 
                             if pending_logs.len() >= MAX_BATCH_LINES {
@@ -606,16 +1045,7 @@ where
 
                             if should_flush {
                                 last_emit = Instant::now();
-                                let _ = tx.send(RunnerEvent::FolderProgress {
-                                    drive_idx,
-                                    current_subdir: acc.current_subdir.clone(),
-                                    last_file: acc.last_file.clone(),
-                                    live_dirs_visited: acc.live_dirs_visited,
-                                    live_files: acc.effective_files(),
-                                    live_saved_bytes: acc.effective_saved_bytes(),
-                                    live_errors: acc.error_count,
-                                    log_lines: std::mem::take(&mut pending_logs),
-                                });
+                                send_progress(drive_idx, tx, acc, std::mem::take(&mut pending_logs));
                             }
                         }
                     }
@@ -624,7 +1054,7 @@ where
         }
     }
 
-    let (was_cancelled, exit_status) = finish_process(was_cancelled).await;
+    let (was_cancelled, exit) = finish_process(was_cancelled).await;
 
     let (stderr_errors, stderr_lines) = stderr_handle.await.unwrap_or((0, Vec::new()));
     acc.add_external_errors(stderr_errors);
@@ -636,49 +1066,19 @@ where
     }
 
     if !pending_logs.is_empty() {
-        let _ = tx.send(RunnerEvent::FolderProgress {
-            drive_idx,
-            current_subdir: acc.current_subdir.clone(),
-            last_file: acc.last_file.clone(),
-            live_dirs_visited: acc.live_dirs_visited,
-            live_files: acc.effective_files(),
-            live_saved_bytes: acc.effective_saved_bytes(),
-            live_errors: acc.error_count,
-            log_lines: pending_logs,
-        });
+        send_progress(drive_idx, tx, acc, pending_logs);
     }
 
-    let status = if was_cancelled {
-        FolderStatus::Cancelled
-    } else {
-        match exit_status {
-            // compact.exe with /I may exit non-zero if locked files were skipped while others succeeded.
-            ProcessExit::Success => FolderStatus::Completed,
-            ProcessExit::Code(_) if acc.summary_files.is_some() => FolderStatus::Completed,
-            ProcessExit::Code(code) => {
-                FolderStatus::Failed(trf!("compact.exe returned code {0}", format!("{code:?}")))
-            }
-            ProcessExit::WaitFailed => {
-                FolderStatus::Failed(tr("Could not wait for compact.exe").to_owned())
-            }
-        }
-    };
-
-    FolderReport {
-        drive_label: task.drive_label.clone(),
-        folder_name: task.name.clone(),
-        path: task.path.clone(),
-        algorithm: alg_name,
-        files_compressed: acc.effective_files(),
-        directories_scanned: acc.effective_directories(),
-        original_bytes: acc.effective_original_bytes(),
-        compressed_bytes: acc.effective_compressed_bytes(),
-        saved_bytes: acc.effective_saved_bytes(),
-        compression_ratio: acc.effective_ratio(),
-        error_count: acc.error_count,
-        duration_secs: start.elapsed().as_secs_f64(),
-        status,
+    StreamEnd {
+        was_cancelled,
+        exit,
+        new_errors: acc.error_count.saturating_sub(errors_before),
     }
+}
+
+/// Cache key of a file `compact.exe` printed under `Compressing files in <folder>`.
+fn reported_file_key(folder: &str, name: &str) -> String {
+    normalize_path_key(&format!("{}\\{name}", folder.trim_end_matches('\\')))
 }
 
 const fn classify_log_kind(parsed: &ParsedLine) -> CompactLogKind {
@@ -925,7 +1325,7 @@ The compression ratio is 2,0 to 1.
             warnings: vec![],
         };
         let job = Arc::new(ChildJobObject::new().unwrap());
-        let mut run = ActiveRun::start(vec![plan], false, &job);
+        let mut run = ActiveRun::start(vec![plan], false, &job, &CacheOptions::default());
         while !matches!(run.next_step().await, RunStep::AllWorkersDone) {}
         assert!(run.is_finished());
         let rep = run.build_report(false);
@@ -972,7 +1372,7 @@ The compression ratio is 2,0 to 1.
         );
 
         let job = Arc::new(ChildJobObject::new().unwrap());
-        let mut run = ActiveRun::start(plans, true, &job);
+        let mut run = ActiveRun::start(plans, true, &job, &CacheOptions::default());
 
         let mut log_counts = [0usize; 2];
         let mut count_event = |ev: RunnerEvent| {
@@ -1008,5 +1408,110 @@ The compression ratio is 2,0 to 1.
             assert_eq!(rep.files_compressed, 1);
             assert!(rep.saved_bytes > 0);
         }
+    }
+    /// Runs `plans` to the end and returns the report.
+    #[cfg(windows)]
+    async fn run_to_end(plans: Vec<DrivePlan>, cache: &CacheOptions) -> FinalReport {
+        let job = Arc::new(ChildJobObject::new().unwrap());
+        let mut run = ActiveRun::start(plans, true, &job, cache);
+        loop {
+            if let RunStep::AllWorkersDone = run.next_step().await {
+                while run.try_recv_event().is_some() {}
+                break;
+            }
+        }
+        run.build_report(false)
+    }
+
+    /// Real `compact.exe` twice over the same folder with the file cache: the second run sends
+    /// nothing, a changed file goes again, `--rescan` sends everything, and `/U` clears the
+    /// entries.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn file_cache_skips_unchanged_files_on_the_next_run() {
+        let base = std::env::temp_dir().join(format!("compact_cache_run_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("Songs");
+        std::fs::create_dir_all(folder.join("Album")).unwrap();
+        let text = "notes chart line ".repeat(8_000);
+        std::fs::write(folder.join("Album").join("notes.chart"), &text).unwrap();
+        // Random bytes: compact.exe tries and leaves the file uncompressed every time.
+        let mut noise = Vec::with_capacity(256 * 1024);
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..(256 * 1024) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            noise.push((x >> 32) as u8);
+        }
+        std::fs::write(folder.join("Album").join("song.ogg"), &noise).unwrap();
+        std::fs::write(folder.join("top.ini"), "x=1").unwrap();
+
+        let store = Arc::new(FileCache::open(&base.join(crate::cache::CACHE_FILENAME)).unwrap());
+        let cache = CacheOptions {
+            cache: Some(Arc::clone(&store)),
+            rescan: false,
+            skip_reparse: true,
+        };
+        let plan = |force: bool| {
+            crate::discovery::plan_run(
+                crate::discovery::PlanRequest::SingleFolder {
+                    path: &folder,
+                    algorithm: Algorithm::Lzx,
+                    force,
+                },
+                &crate::config::AppConfig::default(),
+            )
+            .unwrap()
+        };
+
+        let first = run_to_end(plan(false), &cache).await;
+        let drive = &first.drives[0];
+        assert_eq!(drive.folders_completed, 1);
+        assert_eq!(drive.files_unchanged, 0);
+        assert_eq!(drive.files_compressed, 3, "compact.exe printed every file");
+        assert!(drive.saved_bytes > 0);
+        let folder_key = normalize_path_key(&folder.to_string_lossy());
+        let entries = store.entries_under(&folder_key).unwrap();
+        assert_eq!(entries.len(), 3);
+        let ogg_key = normalize_path_key(&folder.join("Album").join("song.ogg").to_string_lossy());
+        assert_eq!(
+            entries[&ogg_key].outcome,
+            crate::cache::Outcome::Incompressible
+        );
+
+        let second = run_to_end(plan(false), &cache).await;
+        assert_eq!(second.drives[0].files_unchanged, 3);
+        assert_eq!(second.drives[0].files_compressed, 0);
+        assert_eq!(second.drives[0].folders_completed, 1);
+
+        std::fs::write(folder.join("top.ini"), "x=2\ny=3").unwrap();
+        let third = run_to_end(plan(false), &cache).await;
+        assert_eq!(third.drives[0].files_unchanged, 2);
+        assert_eq!(third.drives[0].files_compressed, 1);
+
+        let rescan = CacheOptions {
+            rescan: true,
+            ..cache.clone()
+        };
+        let fourth = run_to_end(plan(false), &rescan).await;
+        assert_eq!(fourth.drives[0].files_unchanged, 0);
+
+        std::fs::remove_file(folder.join("top.ini")).unwrap();
+        let _ = run_to_end(plan(false), &cache).await;
+        assert_eq!(
+            store.entries_under(&folder_key).unwrap().len(),
+            2,
+            "deleted file pruned"
+        );
+
+        let _ = run_to_end(plan(true), &cache).await;
+        assert!(
+            store.entries_under(&folder_key).unwrap().is_empty(),
+            "/F clears the entries"
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

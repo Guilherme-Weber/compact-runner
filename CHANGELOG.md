@@ -10,6 +10,13 @@ All notable changes to the project. The format is based on
 
 ### Added
 
+- File cache: `compact-runner.cache.sqlite` next to the `.exe` records what `compact.exe` did
+  with each file. The next run sends it only new or changed files, so files that do not
+  compress (audio, video, pictures, encrypted caches) are no longer read and retried every
+  run. On a 1 GB copy of a Spotify cache and Clone Hero songs (218 files), a run with nothing
+  new went from 4.33 s to 0.04 s. `file_cache = false` turns it off; `--rescan` ignores it for
+  one run. The report counts the unchanged files (`Cache:` line, `files_unchanged` in JSON).
+  ADR 0007.
 - `GLOSSARY.md`: the domain terms used in the code and the docs (drive plan, folder task,
   worker, log box, measured change...), linked from the READMEs and `CONTRIBUTING.md`.
 - The configuration and controls guide is also in Portuguese

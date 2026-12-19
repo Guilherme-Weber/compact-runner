@@ -28,6 +28,11 @@ global_excludes = [
 # Skips symlinks and NTFS junctions (e.g. C:\Documents and Settings -> C:\Users)
 skip_reparse_points = true
 
+# Remembers which files compact.exe already handled (compact-runner.cache.sqlite next to the
+# .exe), so the next run sends it only new or changed files. Files that do not compress
+# (audio, video, pictures) are then not read again on every run. --rescan ignores it once.
+file_cache = true
+
 # Kept false because C:\Windows is excluded below, so the OS stays as responsive as possible
 use_compact_os_for_windows = false
 
