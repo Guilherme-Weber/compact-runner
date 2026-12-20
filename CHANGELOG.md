@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-20
+
 ### Fixed
 
 - File cache: a file whose path is longer than 259 characters made `compact.exe` print

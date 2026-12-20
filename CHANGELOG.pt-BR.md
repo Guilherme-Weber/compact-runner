@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.3.2] - 2026-12-20
+
 ### Corrigido
 
 - Cache de arquivos: um arquivo com caminho de mais de 259 caracteres fazia o `compact.exe`
