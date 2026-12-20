@@ -8,6 +8,14 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- Cache de arquivos: um arquivo com caminho de mais de 259 caracteres fazia o `compact.exe`
+  responder `Out of memory.` e parar, então o resto daquele lote não era compactado e a pasta
+  falhava. Agora esses arquivos ficam fora das listas, com um aviso no log da unidade (antes da
+  0.3.0, o `compact /S` os pulava sem avisar).
+- Uma pasta com falha mostrava `compact.exe returned code Some(1)`; agora mostra `code 1`.
+
 ## [0.3.1] - 2026-12-20
 
 ### Corrigido

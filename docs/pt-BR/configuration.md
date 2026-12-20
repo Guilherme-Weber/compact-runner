@@ -84,6 +84,7 @@ O `compact-runner.cache.sqlite`, ao lado do `.exe`, registra cada arquivo que o 
 
 - Um arquivo com o mesmo tamanho, a mesma data e o mesmo algoritmo não é enviado de novo. A compressão WOF não muda a data de modificação.
 - Só os arquivos novos ou alterados vão para o `compact.exe`, com o caminho de cada um, em lotes. Cada unidade continua com um `compact.exe` por vez.
+- Um arquivo cujo caminho completo passa de 259 caracteres fica de fora, com um aviso no log da unidade: o `compact.exe` não aceita esse caminho (responde `Out of memory.` e para). Sem o cache, o `compact /S` pula o arquivo sem avisar.
 - Um arquivo compactado com outro algoritmo (a regra da pasta mudou) vai com `/F`. Sem `/F`, o `compact.exe` pula um arquivo que já está compactado, seja qual for o algoritmo.
 - Arquivos apagados saem do cache.
 

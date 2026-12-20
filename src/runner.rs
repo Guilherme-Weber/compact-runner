@@ -667,6 +667,17 @@ async fn run_folder_cached(
         }
     };
 
+    if let Some(first) = &walk.first_too_long {
+        let _ = tx.send(RunnerEvent::Warning {
+            drive_idx,
+            message: trf!(
+                "{0} file(s) not compressed: compact.exe cannot take a path longer than 259 characters (first: {1})",
+                walk.too_long,
+                first.display()
+            ),
+        });
+    }
+
     if !classified.stale.is_empty() {
         let store = Arc::clone(store);
         let stale = classified.stale;
@@ -875,7 +886,8 @@ fn folder_status(end: &StreamEnd, has_summary: bool) -> FolderStatus {
         ProcessExit::Success => FolderStatus::Completed,
         ProcessExit::Code(_) if has_summary => FolderStatus::Completed,
         ProcessExit::Code(code) => {
-            FolderStatus::Failed(trf!("compact.exe returned code {0}", format!("{code:?}")))
+            let code = code.map_or_else(|| "?".to_owned(), |c| c.to_string());
+            FolderStatus::Failed(trf!("compact.exe returned code {0}", code))
         }
         ProcessExit::WaitFailed => {
             FolderStatus::Failed(tr("Could not wait for compact.exe").to_owned())
@@ -1211,7 +1223,9 @@ The compression ratio is 2,0 to 1.
             |c| async move { (c, ProcessExit::Code(Some(5))) },
         )
         .await;
-        assert!(matches!(fail_rep.status, FolderStatus::Failed(ref m) if m.contains("Some(5)")));
+        assert!(
+            matches!(fail_rep.status, FolderStatus::Failed(ref m) if m.contains("code 5") && !m.contains("Some"))
+        );
     }
 
     #[tokio::test]

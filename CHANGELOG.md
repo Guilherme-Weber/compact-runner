@@ -8,6 +8,14 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- File cache: a file whose path is longer than 259 characters made `compact.exe` print
+  `Out of memory.` and stop, so the rest of that batch was not compressed and the folder failed.
+  Such files are now left out of the file lists, with a warning in the drive's log
+  (`compact /S` skipped them silently before 0.3.0).
+- A failed folder showed `compact.exe returned code Some(1)`; it now shows `code 1`.
+
 ## [0.3.1] - 2026-12-20
 
 ### Fixed
