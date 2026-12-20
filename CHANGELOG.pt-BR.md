@@ -8,6 +8,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- A configuração padrão não tem mais regras `[[folders]]`: as três pastas que ela listava eram
+  de um computador específico e passam a usar o algoritmo do `C:` (`XPRESS4K`). Um
+  `compact-runner.toml` que já existe não muda; para manter o `LZX` nelas, acrescente as regras nele.
+
 ## [0.3.0] - 2026-12-19
 
 ### Adicionado
@@ -15,8 +21,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Cache de arquivos: o `compact-runner.cache.sqlite`, ao lado do `.exe`, registra o que o
   `compact.exe` fez com cada arquivo. A execução seguinte envia só os arquivos novos ou
   alterados, então os que não comprimem (áudio, vídeo, imagens, caches criptografados) deixam
-  de ser lidos e testados de novo a cada execução. Numa cópia de 1 GB do cache do Spotify e de
-  músicas do Clone Hero (218 arquivos), uma execução sem nada novo caiu de 4,33 s para 0,04 s.
+  de ser lidos e testados de novo a cada execução. Numa amostra de 1 GB de áudio, imagens, vídeo e
+  um cache criptografado (218 arquivos), uma execução sem nada novo caiu de 4,33 s para 0,04 s.
   `file_cache = false` desliga o cache; `--rescan` ignora o cache numa execução. O relatório
   conta os arquivos sem mudança (linha `Cache:`, `files_unchanged` no JSON). ADR 0007.
 - `GLOSSARY.md`: os termos usados no código e na documentação (drive plan, folder task, worker,
@@ -77,7 +83,7 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 ### Corrigido
 
 - O aviso de falta de privilégio de administrador segue o idioma escolhido (ficava em português).
-- Um espaço no fim do nome de uma pasta num caminho da configuração (`C:\Programs \Foo`) não
+- Um espaço no fim do nome de uma pasta num caminho da configuração (`C:\Apps \Foo`) não
   impede mais a regra ou a exclusão de casar com a pasta real; o Windows descarta esses espaços.
   Achado pelos novos testes de propriedade.
 
@@ -189,8 +195,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Alterado
 
-- `compact-runner.toml` padrão: `C:\Modding`, `C:\Programs` e `C:\SteamGames` compactadas em LZX
-  por regras `[[folders]]` (saíram das exclusões do `C:`); o restante do `C:` segue em XPRESS4K.
+- `compact-runner.toml` padrão: três pastas do `C:` compactadas em LZX por regras `[[folders]]`
+  (saíram das exclusões do `C:`); o restante do `C:` segue em XPRESS4K.
 - Regras `[[folders]]` valem também para as subpastas, e a mais específica vence (antes só o
   caminho exato casava, e a opção `[2]` usava o algoritmo do disco numa subpasta de uma pasta LZX).
 - Uma regra dentro de outra pasta do plano divide a pasta-pai: os arquivos soltos dela viram uma

@@ -1337,7 +1337,7 @@ mod tests {
         let matcher = ExcludeMatcher::new(
             &["$Recycle.Bin".to_owned()],
             &[
-                "SteamGames".to_owned(),
+                "Library".to_owned(),
                 r"Program Files\Windows Defender".to_owned(),
                 r"D:\CrossDrive".to_owned(),
             ],
@@ -1345,7 +1345,7 @@ mod tests {
             Some('C'),
         );
         assert!(matcher.is_excluded("$recycle.bin", "$recycle.bin"));
-        assert!(matcher.is_excluded("steamgames", "steamgames"));
+        assert!(matcher.is_excluded("library", "library"));
         assert!(!matcher.is_excluded("program files", "program files"));
         assert!(matcher.has_excluded_descendant("program files"));
         assert!(matcher.is_excluded(r"program files\windows defender", "windows defender"));
@@ -1410,10 +1410,10 @@ mod tests {
         let base = Path::new(r"T:\Rules");
         for dir in [
             r"Users\Demo",
-            r"Programs\Editor",
-            r"SteamGames\Jogo\Shaders",
-            r"SteamGames\Jogo\Data",
-            r"SteamGames\Outro",
+            r"Apps\Editor",
+            r"Library\Jogo\Shaders",
+            r"Library\Jogo\Data",
+            r"Library\Outro",
         ] {
             fs.add_dir(&base.join(dir));
         }
@@ -1422,9 +1422,9 @@ mod tests {
             base,
             &[],
             vec![
-                rel_rule("Programs", Algorithm::Lzx),
-                rel_rule("SteamGames", Algorithm::Lzx),
-                rel_rule(r"SteamGames\Jogo\Shaders", Algorithm::Xpress8k),
+                rel_rule("Apps", Algorithm::Lzx),
+                rel_rule("Library", Algorithm::Lzx),
+                rel_rule(r"Library\Jogo\Shaders", Algorithm::Xpress8k),
             ],
             &fs,
         );
@@ -1433,20 +1433,16 @@ mod tests {
         assert_eq!(
             summarize(&plan),
             vec![
-                ("Programs".to_owned(), lzx, true),
-                ("SteamGames (files in the folder)".to_owned(), lzx, false),
+                ("Apps".to_owned(), lzx, true),
+                ("Library (files in the folder)".to_owned(), lzx, false),
+                (r"Library\Jogo (files in the folder)".to_owned(), lzx, false),
+                (r"Library\Jogo\Data".to_owned(), lzx, true),
                 (
-                    r"SteamGames\Jogo (files in the folder)".to_owned(),
-                    lzx,
-                    false
-                ),
-                (r"SteamGames\Jogo\Data".to_owned(), lzx, true),
-                (
-                    r"SteamGames\Jogo\Shaders".to_owned(),
+                    r"Library\Jogo\Shaders".to_owned(),
                     CompactMode::StandardExe(Algorithm::Xpress8k),
                     true
                 ),
-                (r"SteamGames\Outro".to_owned(), lzx, true),
+                (r"Library\Outro".to_owned(), lzx, true),
                 (
                     "Users".to_owned(),
                     CompactMode::StandardExe(Algorithm::Xpress4k),
@@ -1488,18 +1484,18 @@ mod tests {
     #[test]
     fn folders_only_config_plans_standalone_rules_and_splits_nested() {
         let mut fs = MemFs::default();
-        fs.add_dir(Path::new(r"C:\Programs\Sub"));
-        fs.add_dir(Path::new(r"C:\Programs\Deep"));
+        fs.add_dir(Path::new(r"C:\Apps\Sub"));
+        fs.add_dir(Path::new(r"C:\Apps\Deep"));
         fs.add_dir(Path::new(r"C:\Unrelated"));
 
         let cfg: AppConfig = toml::from_str(
             r#"
             drives = []
             [[folders]]
-            path = 'C:\Programs'
+            path = 'C:\Apps'
             algorithm = 'LZX'
             [[folders]]
-            path = 'C:\Programs\Deep'
+            path = 'C:\Apps\Deep'
             algorithm = 'XPRESS8K'
             [[folders]]
             path = 'C:\Missing'
@@ -1524,17 +1520,17 @@ mod tests {
             summarize(&plans[0]),
             vec![
                 (
-                    "Programs (files in the folder)".to_owned(),
+                    "Apps (files in the folder)".to_owned(),
                     CompactMode::StandardExe(Algorithm::Lzx),
                     false
                 ),
                 (
-                    r"Programs\Deep".to_owned(),
+                    r"Apps\Deep".to_owned(),
                     CompactMode::StandardExe(Algorithm::Xpress8k),
                     true
                 ),
                 (
-                    r"Programs\Sub".to_owned(),
+                    r"Apps\Sub".to_owned(),
                     CompactMode::StandardExe(Algorithm::Lzx),
                     true
                 ),
@@ -1788,8 +1784,8 @@ mod tests {
     fn non_recursive_task_omits_slash_s() {
         let task = FolderTask {
             drive_label: "C:".to_owned(),
-            path: PathBuf::from(r"C:\SteamGames"),
-            name: "SteamGames (files in the folder)".to_owned(),
+            path: PathBuf::from(r"C:\Library"),
+            name: "Library (files in the folder)".to_owned(),
             mode: CompactMode::StandardExe(Algorithm::Lzx),
             force: true,
             recursive: false,

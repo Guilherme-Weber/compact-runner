@@ -12,7 +12,7 @@ algorithm. Before 0.1.2:
   compressed.
 - A `[[folders]]` rule and an `excludes` entry could cover the same folder, with no defined
   winner.
-- Folders compressed with `LZX` on purpose (`C:\Modding`, `C:\Programs`, `C:\SteamGames`) were
+- Folders compressed with `LZX` on purpose were
   listed in `excludes`, so option `[3]` (uncompress the exclusions) would have uncompressed them.
 
 ## Decision

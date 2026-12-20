@@ -299,7 +299,7 @@ pub fn normalize_path_key(raw: &str) -> String {
 }
 
 /// `true` when `path_key` is `ancestor_key` itself or lies below it (on a component boundary,
-/// so `c:\programs2` is not inside `c:\programs`). Both must come from [`normalize_path_key`].
+/// so `c:\apps2` is not inside `c:\apps`). Both must come from [`normalize_path_key`].
 pub fn path_is_within(path_key: &str, ancestor_key: &str) -> bool {
     !ancestor_key.is_empty()
         && path_key
@@ -367,14 +367,8 @@ mod tests {
         assert_eq!(cfg.drives[0].normalized_letter().unwrap(), 'C');
         assert_eq!(cfg.drives[0].algorithm, Algorithm::Xpress4k);
         assert!(cfg.drives[0].excludes.iter().any(|e| e == "Windows"));
-        // Modding, Programs and SteamGames left the exclusions and use LZX through [[folders]].
-        for name in ["Modding", "Programs", "SteamGames"] {
-            assert!(!cfg.drives[0].excludes.iter().any(|e| e == name));
-            assert_eq!(
-                cfg.algorithm_for_path(&Path::new(r"C:\").join(name)),
-                Algorithm::Lzx
-            );
-        }
+        // No [[folders]] rule by default: every folder of C: uses the drive's XPRESS4K.
+        assert!(cfg.folders.is_empty());
         assert_eq!(
             cfg.algorithm_for_path(Path::new(r"C:\Users")),
             Algorithm::Xpress4k
@@ -388,7 +382,7 @@ mod tests {
     fn algorithm_for_path_matches_drive_and_custom_folder_rules() {
         let mut cfg = AppConfig::default();
         cfg.folders.push(FolderRule {
-            path: PathBuf::from(r"C:\SteamGames\Special"),
+            path: PathBuf::from(r"C:\Library\Special"),
             algorithm: Algorithm::Lzx,
         });
 
@@ -401,7 +395,7 @@ mod tests {
             Algorithm::Lzx
         );
         assert_eq!(
-            cfg.algorithm_for_path(Path::new(r"C:\SteamGames\Special")),
+            cfg.algorithm_for_path(Path::new(r"C:\Library\Special")),
             Algorithm::Lzx
         );
         assert_eq!(
@@ -414,27 +408,31 @@ mod tests {
     fn folder_rules_cover_subfolders_and_most_specific_rule_wins() {
         let mut cfg = AppConfig::default();
         cfg.folders.push(FolderRule {
-            path: PathBuf::from(r"C:\Programs\Leve"),
+            path: PathBuf::from(r"C:\Apps"),
+            algorithm: Algorithm::Lzx,
+        });
+        cfg.folders.push(FolderRule {
+            path: PathBuf::from(r"C:\Apps\Leve"),
             algorithm: Algorithm::Xpress8k,
         });
 
-        // A subfolder of C:\Programs inherits LZX from the parent rule (it used to fall back to the drive's XPRESS4K).
+        // A subfolder of C:\Apps inherits LZX from the parent rule (it used to fall back to the drive's XPRESS4K).
         assert_eq!(
-            cfg.algorithm_for_path(Path::new(r"C:\Programs\Sub\Mais")),
+            cfg.algorithm_for_path(Path::new(r"C:\Apps\Sub\Mais")),
             Algorithm::Lzx
         );
         // The most specific rule wins, for its descendants too.
         assert_eq!(
-            cfg.algorithm_for_path(Path::new(r"c:/programs/leve/x/")),
+            cfg.algorithm_for_path(Path::new(r"c:/apps/leve/x/")),
             Algorithm::Xpress8k
         );
         assert_eq!(
-            cfg.algorithm_for_path(Path::new(r"\\?\C:\Programs\Leve")),
+            cfg.algorithm_for_path(Path::new(r"\\?\C:\Apps\Leve")),
             Algorithm::Xpress8k
         );
-        // Matches only on a component boundary: C:\Programs2 is not inside C:\Programs.
+        // Matches only on a component boundary: C:\Apps2 is not inside C:\Apps.
         assert_eq!(
-            cfg.algorithm_for_path(Path::new(r"C:\Programs2")),
+            cfg.algorithm_for_path(Path::new(r"C:\Apps2")),
             Algorithm::Xpress4k
         );
     }
@@ -449,10 +447,7 @@ mod tests {
         assert!(!path_is_within(r"c:\a", ""));
         assert_eq!(normalize_path_key(r" \\?\C:\Jogos\ "), r"c:\jogos");
         assert_eq!(normalize_path_key("C:/"), "c:");
-        assert_eq!(
-            normalize_path_key(r"C:\Programs \Foo \"),
-            r"c:\programs\foo"
-        );
+        assert_eq!(normalize_path_key(r"C:\Apps \Foo \"), r"c:\apps\foo");
     }
 
     #[test]
@@ -475,6 +470,10 @@ mod tests {
         let with_rule = |path: &str| {
             let mut cfg = AppConfig::default();
             cfg.folders.push(FolderRule {
+                path: PathBuf::from(r"C:\Apps"),
+                algorithm: Algorithm::Lzx,
+            });
+            cfg.folders.push(FolderRule {
                 path: PathBuf::from(path),
                 algorithm: Algorithm::Lzx,
             });
@@ -484,8 +483,8 @@ mod tests {
         assert!(with_rule("E:").is_ok());
         assert!(with_rule(r"Jogos\Steam").is_err());
         assert!(with_rule(r"C:Jogos").is_err());
-        // Duplicate of C:\Programs (already in the defaults), spelled differently.
-        assert!(with_rule(r"c:/programs/").is_err());
+        // Duplicate of the C:\Apps rule above, spelled differently.
+        assert!(with_rule(r"c:/apps/").is_err());
 
         for (repo, ok) in [
             ("Guilherme-Weber/compact-runner", true),

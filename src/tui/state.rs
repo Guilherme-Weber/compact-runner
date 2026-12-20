@@ -657,7 +657,7 @@ mod tests {
                     force: false,
                     recursive: true,
                 }],
-                skipped_excluded: vec!["Programs".to_owned()],
+                skipped_excluded: vec!["Apps".to_owned()],
                 skipped_reparse: vec![],
                 skipped_inaccessible: vec![],
                 warnings: vec![],

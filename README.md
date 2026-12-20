@@ -125,7 +125,7 @@ algorithm = "XPRESS4K"
 excludes = ["Windows", "Program Files\\WindowsApps"]
 
 [[folders]]
-path = "C:\\SteamGames"
+path = "C:\\Games"
 algorithm = "LZX"
 ```
 

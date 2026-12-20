@@ -58,7 +58,7 @@ A rule sets the algorithm of one folder and all its subfolders. The most specifi
 
 ```toml
 [[folders]]
-path = "C:\\SteamGames"
+path = "C:\\Games"
 algorithm = "LZX"
 ```
 
@@ -71,15 +71,14 @@ Rules for folders that do not exist, are excluded, or sit inside a junction prod
 | Drive or folder | Algorithm | Skipped |
 | --- | --- | --- |
 | `C:` | XPRESS4K | `Windows`, `PerfLogs`, `OneDriveTemp`, `TEMP`, and the Windows subfolders of `Program Files`, `Program Files (x86)`, and `ProgramData` |
-| `C:\Modding`, `C:\Programs`, `C:\SteamGames` | LZX (`[[folders]]`) | |
 | `D:` | LZX | `WindowsApps`, `Program Files\ModifiableWindowsApps` |
 | `E:`, `F:` | LZX | |
 
-Drives that do not exist on the machine are reported as unavailable and skipped. Run `compact-runner.exe --dry-run` to see the exact plan and commands for your machine.
+There are no `[[folders]]` rules by default. Drives that do not exist on the machine are reported as unavailable and skipped. Run `compact-runner.exe --dry-run` to see the exact plan and commands for your machine.
 
 ## File cache
 
-Without `/F`, `compact.exe` skips files that are already compressed. A file that does not compress (audio, video, pictures, archives, encrypted data such as Spotify's cache) stays uncompressed, though, so every run reads it and tries again.
+Without `/F`, `compact.exe` skips files that are already compressed. A file that does not compress (audio, video, pictures, archives, encrypted caches) stays uncompressed, though, so every run reads it and tries again.
 
 `compact-runner.cache.sqlite`, next to the `.exe`, records each file `compact.exe` handled: its size, last-write time, algorithm and result. On the next run:
 
