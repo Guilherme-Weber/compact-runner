@@ -331,6 +331,10 @@ const PT_BR: &[(&str, &str)] = &[
         "compact.exe (PID {0}) fora do Job Object: não será encerrado se o compact-runner fechar ({1})",
     ),
     (
+        "{0} file(s) not compressed: compact.exe cannot take a path longer than 259 characters (first: {1})",
+        "{0} arquivo(s) não compactado(s): o compact.exe não aceita caminho com mais de 259 caracteres (primeiro: {1})",
+    ),
+    (
         "compact.exe returned code {0}",
         "compact.exe retornou código {0}",
     ),

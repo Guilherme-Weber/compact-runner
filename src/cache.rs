@@ -44,6 +44,11 @@ pub const APPLICATION_ID: i64 = 0x6372_756E;
 /// units on Windows).
 pub const COMMAND_LINE_BUDGET: usize = 30_000;
 
+/// Longest path, in UTF-16 units, that `compact.exe` accepts as a file argument. At 260 or more it
+/// prints `Out of memory.`, exits with 1 and drops the rest of the list, `\\?\` prefix or not;
+/// `compact /S` skips such a file silently (checked 2026-12-20).
+pub const COMPACT_MAX_PATH: usize = 259;
+
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 #[derive(Debug)]
@@ -486,6 +491,10 @@ pub struct Walk {
     pub directories: u64,
     /// Subfolders that could not be read (access denied, removed during the walk).
     pub unreadable: u64,
+    /// Files left out because their path is longer than [`COMPACT_MAX_PATH`].
+    pub too_long: u64,
+    /// The first of them, for the warning.
+    pub first_too_long: Option<PathBuf>,
 }
 
 /// Lists the files of `root` (and of its subfolders when `recursive`), hidden and system files
@@ -541,7 +550,13 @@ pub fn walk_files(
                 }
                 pending.push(path);
             } else {
-                walk.files.push(ListedFile::new(entry.path(), size, mtime));
+                let path = entry.path();
+                if path.as_os_str().encode_wide_len() > COMPACT_MAX_PATH {
+                    walk.too_long += 1;
+                    walk.first_too_long.get_or_insert(path);
+                    continue;
+                }
+                walk.files.push(ListedFile::new(path, size, mtime));
             }
         }
     }
@@ -833,6 +848,25 @@ mod tests {
 
         let flat = walk_files(&base, false, true, &token).unwrap().unwrap();
         assert_eq!(flat.files.len(), 1);
+
+        // A path compact.exe cannot take is left out and counted.
+        let room = COMPACT_MAX_PATH + 1 - base.join("sub").as_os_str().encode_wide_len() - 1;
+        let long_name = format!("{}.png", "n".repeat(room - 4));
+        let long_path = base.join("sub").join(&long_name);
+        assert_eq!(
+            long_path.as_os_str().encode_wide_len(),
+            COMPACT_MAX_PATH + 1
+        );
+        std::fs::write(&long_path, b"long").unwrap();
+        let fits = base.join("sub").join(&long_name[1..]);
+        std::fs::write(&fits, b"fits").unwrap();
+        let with_long = walk_files(&base, true, true, &token).unwrap().unwrap();
+        assert_eq!(with_long.files.len(), 4, "the 259-unit path stays");
+        assert_eq!(with_long.too_long, 1);
+        assert_eq!(
+            with_long.first_too_long.as_deref(),
+            Some(long_path.as_path())
+        );
 
         token.cancel();
         assert!(walk_files(&base, true, true, &token).unwrap().is_none());

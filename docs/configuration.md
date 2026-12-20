@@ -84,6 +84,7 @@ Without `/F`, `compact.exe` skips files that are already compressed. A file that
 
 - A file with the same size, time and algorithm is not sent again. WOF compression does not change the last-write time.
 - Only new or changed files go to `compact.exe`, as explicit paths in batches. Each drive still runs one `compact.exe` at a time.
+- A file whose full path is longer than 259 characters is left out, with a warning in the drive's log: `compact.exe` cannot take such a path (it answers `Out of memory.` and stops). Without the cache, `compact /S` skips it silently.
 - A file compressed with another algorithm (its folder's rule changed) is sent with `/F`. Without `/F`, `compact.exe` skips a file that is already compressed, whatever the algorithm.
 - Deleted files leave the cache.
 
