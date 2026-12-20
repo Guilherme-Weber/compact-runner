@@ -83,7 +83,9 @@ pub async fn run() -> Result<ExitCode> {
         LaunchMode::InitConfig => unreachable!("handled above"),
         LaunchMode::DryRun => {
             let plans = plan_run(plan_request_from_args(&args), &cfg)?;
-            print_dry_run(&plans, cfg_source.as_deref(), elevated, cfg.file_cache);
+            // --force and option [3] run `compact /S` on whole folders: no file lists.
+            let cache_used = cfg.file_cache && !args.force && !args.uncompact_excluded;
+            print_dry_run(&plans, cfg_source.as_deref(), elevated, cache_used);
             return Ok(ExitCode::SUCCESS);
         }
         LaunchMode::NonInteractiveError => {

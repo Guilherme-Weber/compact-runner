@@ -323,6 +323,10 @@ const PT_BR: &[(&str, &str)] = &[
         "Cache de arquivos: {0} arquivo(s) sem mudança pulado(s), {1} para compactar",
     ),
     (
+        "File cache: {0} unchanged file(s) skipped, {1} to compact, {2} to recompress with {3} (/F)",
+        "Cache de arquivos: {0} arquivo(s) sem mudança pulado(s), {1} para compactar, {2} para recompactar com {3} (/F)",
+    ),
+    (
         "compact.exe (PID {0}) outside the Job Object: it will not be ended if compact-runner closes ({1})",
         "compact.exe (PID {0}) fora do Job Object: não será encerrado se o compact-runner fechar ({1})",
     ),

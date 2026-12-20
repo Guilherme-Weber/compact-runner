@@ -8,6 +8,16 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- Cache de arquivos: quando o algoritmo de uma pasta mudava (uma regra `[[folders]]` nova, por
+  exemplo), os arquivos já compactados com o algoritmo antigo iam para o `compact.exe` sem `/F`;
+  ele os pulava e o cache gravava o algoritmo novo mesmo assim. Agora eles vão com `/F` e são
+  recompactados. Arquivos gravados errado pela 0.3.0 precisam de uma execução com `--force` (o
+  `--rescan` não resolve: também roda sem `/F`).
+- O dry run não diz mais que o cache de arquivos está ligado com `--force` e
+  `--uncompact-excluded`, que rodam `compact /S` em pastas inteiras.
+
 ### Alterado
 
 - A configuração padrão não tem mais regras `[[folders]]`: as três pastas que ela listava eram

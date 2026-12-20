@@ -8,6 +8,16 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- File cache: when a folder's algorithm changed (a new `[[folders]]` rule, for example), files
+  already compressed with the old algorithm were sent to `compact.exe` without `/F`, so it
+  skipped them and the cache recorded the new algorithm anyway. They now go with `/F` and are
+  recompressed. Files recorded wrongly by 0.3.0 need one `--force` run (`--rescan`
+  does not help: it also runs without `/F`).
+- The dry run no longer says the file cache is on for `--force` and `--uncompact-excluded`,
+  which run `compact /S` on whole folders.
+
 ### Changed
 
 - The default configuration no longer has `[[folders]]` rules: the three folders it listed

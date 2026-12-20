@@ -58,8 +58,12 @@ Domain terms used in the code, the configuration guide and the architecture note
 
 - **File cache** (`FileCache`, `compact-runner.cache.sqlite`): per file, the size, last-write
   time, algorithm and outcome `compact.exe` left it with (ADR 0007).
-- **Unchanged file** (`needs_compact`): a file whose size, last-write time and algorithm match
-  its cache entry. It is not sent to `compact.exe` again (`files_unchanged` in the report).
+- **Unchanged file** (`file_action` → `Action::Skip`): a file whose size, last-write time and
+  algorithm match its cache entry. It is not sent to `compact.exe` again (`files_unchanged` in
+  the report).
+- **Recompress** (`Action::Recompress`): an unchanged file the cache says is compressed with
+  another algorithm. It goes in its own batches with `/F`, because `compact.exe` skips a
+  compressed file without it.
 - **Outcome** (`Outcome`): `Compressed`, `Incompressible` (tried, did not shrink) or
   `AlreadyCompressed` (`compact.exe` printed nothing for it in a clean batch).
 - **File-list batch** (`split_batches`): explicit paths for one `compact.exe` call, without
