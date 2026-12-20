@@ -58,7 +58,7 @@ Uma regra define o algoritmo de uma pasta e de todas as subpastas dela. Com regr
 
 ```toml
 [[folders]]
-path = "C:\\SteamGames"
+path = "C:\\Games"
 algorithm = "LZX"
 ```
 
@@ -71,15 +71,14 @@ Regras de pastas que não existem, que estão excluídas ou que ficam dentro de 
 | Unidade ou pasta | Algoritmo | Pulado |
 | --- | --- | --- |
 | `C:` | XPRESS4K | `Windows`, `PerfLogs`, `OneDriveTemp`, `TEMP` e as subpastas do Windows em `Program Files`, `Program Files (x86)` e `ProgramData` |
-| `C:\Modding`, `C:\Programs`, `C:\SteamGames` | LZX (`[[folders]]`) | |
 | `D:` | LZX | `WindowsApps`, `Program Files\ModifiableWindowsApps` |
 | `E:`, `F:` | LZX | |
 
-Unidades que não existem no computador aparecem como indisponíveis e são puladas. Rode `compact-runner.exe --dry-run` para ver o plano e os comandos exatos no seu computador.
+Não há regras `[[folders]]` por padrão. Unidades que não existem no computador aparecem como indisponíveis e são puladas. Rode `compact-runner.exe --dry-run` para ver o plano e os comandos exatos no seu computador.
 
 ## Cache de arquivos
 
-Sem `/F`, o `compact.exe` pula arquivos que já estão compactados. Mas um arquivo que não comprime (áudio, vídeo, imagens, arquivos compactados, dados criptografados como o cache do Spotify) continua sem compressão, e toda execução lê esse arquivo e tenta de novo.
+Sem `/F`, o `compact.exe` pula arquivos que já estão compactados. Mas um arquivo que não comprime (áudio, vídeo, imagens, arquivos compactados, caches criptografados) continua sem compressão, e toda execução lê esse arquivo e tenta de novo.
 
 O `compact-runner.cache.sqlite`, ao lado do `.exe`, registra cada arquivo que o `compact.exe` já tratou: tamanho, data de modificação, algoritmo e resultado. Na execução seguinte:
 

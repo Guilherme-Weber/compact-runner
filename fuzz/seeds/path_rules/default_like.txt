@@ -1,4 +1,4 @@
-Programs
-SteamGames
-SteamGames\Jogo\Shaders
-Modding
+Apps
+Library
+Library\Jogo\Shaders
+Mods

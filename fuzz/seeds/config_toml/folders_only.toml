@@ -1,4 +1,4 @@
 drives = []
 [[folders]]
-path = "C:\Programs"
+path = "C:\Apps"
 algorithm = "XPRESS16K"

@@ -155,7 +155,7 @@ pub fn config_toml(data: &[u8]) {
             assert!(drive.normalized_letter().is_ok());
         }
     }
-    for probe in [r"C:\", r"C:\Programs", r"d:/Jogos/", r"\\?\E:\x", "", r"Z:"] {
+    for probe in [r"C:\", r"C:\Apps", r"d:/Jogos/", r"\\?\E:\x", "", r"Z:"] {
         let _ = cfg.algorithm_for_path(Path::new(probe));
     }
 }

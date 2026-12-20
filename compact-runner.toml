@@ -40,9 +40,6 @@ use_compact_os_for_windows = false
 letter = "C"
 algorithm = "XPRESS4K"
 excludes = [
-    # Modding, Programs and SteamGames are NOT here: the [[folders]] rules at the end of
-    # the file compress them with LZX (the rest of C: uses XPRESS4K).
-
     # Windows and temporary folders at the root of C:
     "Windows",
     "PerfLogs",
@@ -108,15 +105,8 @@ excludes = []
 
 # Per-folder rules: replace the drive's algorithm for the folder and all its subfolders
 # (between nested rules, the most specific wins). Folders in `excludes` stay excluded; a rule
-# that cannot be applied becomes a warning in the drive's log.
-[[folders]]
-path = "C:\\Modding"
-algorithm = "LZX"
-
-[[folders]]
-path = "C:\\Programs"
-algorithm = "LZX"
-
-[[folders]]
-path = "C:\\SteamGames"
-algorithm = "LZX"
+# that cannot be applied becomes a warning in the drive's log. None by default; for example:
+#
+# [[folders]]
+# path = "C:\\Games"
+# algorithm = "LZX"

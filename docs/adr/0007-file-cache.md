@@ -7,14 +7,11 @@
 
 Without `/F`, `compact.exe` skips a file that is already compressed. A file it cannot shrink
 stays uncompressed, though: audio, video, pictures, archives and encrypted data. The next run
-reads that file and tries to compress it again, and so does every later run. On the user's
-machine:
-
-- `F:\Spotify\Official App` (Spotify's encrypted cache) has 14,219 files and 43.7 GB. In its
-  folder `00`, 49 of 51 files are not compressed.
-- `F:\Clone Hero Songs` has 15,066 files and 25.3 GB, mostly `.ogg`, `.png` and `.mp4`.
-
-Most of those files had not changed in weeks, yet every run read them again.
+reads that file and tries to compress it again, and so does every later run. On the machine
+this was measured on, two such folders held about 29,000 files and 69 GB: an application's
+encrypted cache, where 49 of 51 sampled files stayed uncompressed, and a media collection of
+`.ogg`, `.png` and `.mp4` files. Most of those files had not changed in weeks, yet every run
+read them again.
 
 Checked on 2026-12-19:
 
@@ -61,7 +58,7 @@ one run and rewrites it.
 
 ## Consequences
 
-- A run that finds nothing changed reads only file metadata. On a 1 GB copy of both folders
+- A run that finds nothing changed reads only file metadata. On a 1 GB sample of both folders
   (218 files), the second run took 4.33 s without the cache and 0.04 s with it.
 - The binary grows by about 2 MB (bundled SQLite) and gains the `rusqlite` dependency.
 - A file whose compression changes without a write is not seen: for example, another tool

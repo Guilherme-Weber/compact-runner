@@ -8,6 +8,12 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- The default configuration no longer has `[[folders]]` rules: the three folders it listed
+  were specific to one machine and now use the `C:` algorithm (`XPRESS4K`). An existing
+  `compact-runner.toml` is not changed; add the rules back there to keep `LZX` for them.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added
@@ -15,7 +21,7 @@ All notable changes to the project. The format is based on
 - File cache: `compact-runner.cache.sqlite` next to the `.exe` records what `compact.exe` did
   with each file. The next run sends it only new or changed files, so files that do not
   compress (audio, video, pictures, encrypted caches) are no longer read and retried every
-  run. On a 1 GB copy of a Spotify cache and Clone Hero songs (218 files), a run with nothing
+  run. On a 1 GB sample of audio, pictures, video and an encrypted cache (218 files), a run with nothing
   new went from 4.33 s to 0.04 s. `file_cache = false` turns it off; `--rescan` ignores it for
   one run. The report counts the unchanged files (`Cache:` line, `files_unchanged` in JSON).
   ADR 0007.
@@ -75,7 +81,7 @@ All notable changes to the project. The format is based on
 ### Fixed
 
 - The missing administrator rights message follows the chosen language (it was always Portuguese).
-- A space at the end of a folder name in a configured path (`C:\Programs \Foo`) no longer stops
+- A space at the end of a folder name in a configured path (`C:\Apps \Foo`) no longer stops
   the rule or exclusion from matching the real folder; Windows drops those spaces. Found by the
   new property tests.
 
@@ -191,9 +197,8 @@ All notable changes to the project. The format is based on
 
 ### Changed
 
-- Default `compact-runner.toml`: `C:\Modding`, `C:\Programs` and `C:\SteamGames` compressed with
-  LZX through `[[folders]]` rules (they left the `C:` exclusions); the rest of `C:` stays on
-  XPRESS4K.
+- Default `compact-runner.toml`: three folders on `C:` compressed with LZX through `[[folders]]`
+  rules (they left the `C:` exclusions); the rest of `C:` stays on XPRESS4K.
 - `[[folders]]` rules also apply to subfolders, and the most specific one wins (only the exact
   path used to match, and option `[2]` used the drive's algorithm on a subfolder of an LZX folder).
 - A rule inside another folder of the plan splits the parent folder: its own files become a task
