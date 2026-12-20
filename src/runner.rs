@@ -60,6 +60,8 @@ pub enum RunnerEvent {
         folder_name: String,
         path: String,
         command: String,
+        /// The folder's own algorithm (a `[[folders]]` rule can differ from the drive's).
+        algorithm: String,
     },
     /// Background directory count update for the currently running folder.
     FolderDirCount {
@@ -299,6 +301,7 @@ async fn run_drive_worker(
             folder_name: task.name.clone(),
             path: task.path.display().to_string(),
             command: task.display_command(),
+            algorithm: task.mode.to_string(),
         });
 
         let folder_report = run_single_folder(drive_idx, task, &tx, &cancel, &job, &cache).await;

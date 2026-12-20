@@ -40,6 +40,8 @@ pub struct DriveUiState {
     pub folders_done: usize,
     pub folders_failed: usize,
     pub current_folder: Option<String>,
+    /// Algorithm of the running folder; shown in the box title when it differs from the drive's.
+    pub current_folder_algorithm: Option<String>,
     pub current_subdir: String,
     pub last_file: String,
     // Committed totals from finished folders
@@ -99,6 +101,7 @@ impl DriveUiState {
             folders_done: 0,
             folders_failed: 0,
             current_folder: None,
+            current_folder_algorithm: None,
             current_subdir: String::new(),
             last_file: String::new(),
             committed_files: 0,
@@ -468,9 +471,11 @@ impl AppState {
                 folder_name,
                 path,
                 command,
+                algorithm,
             } => {
                 if let Some(d) = self.drives.get_mut(drive_idx) {
                     d.current_folder = Some(printable(&folder_name).into_owned());
+                    d.current_folder_algorithm = Some(algorithm);
                     d.current_subdir = printable(&path).into_owned();
                     d.last_file.clear();
                     d.live_dirs_visited = 0;
@@ -548,6 +553,7 @@ impl AppState {
                     d.live_saved_bytes = 0;
                     d.live_errors = 0;
                     d.current_folder = None;
+                    d.current_folder_algorithm = None;
                     d.last_file.clear();
 
                     let (kind, text) = match &report.status {
@@ -731,6 +737,7 @@ mod tests {
             folder_name: "Windows".to_owned(),
             path: r"C:\Windows".to_owned(),
             command: "compact".to_owned(),
+            algorithm: "XPRESS4K".to_owned(),
         });
         assert_eq!(
             app.drives[0].subdir_progress_label().as_deref(),

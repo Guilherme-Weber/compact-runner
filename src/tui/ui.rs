@@ -172,6 +172,16 @@ fn render_pane_tab_strip(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// ` · Modding`, or ` · Modding · LZX` when a `[[folders]]` rule gives the folder another
+/// algorithm than the drive's (the drive's algorithm is already in the title).
+fn folder_title_part(drive: &DriveUiState) -> String {
+    match (&drive.current_folder, &drive.current_folder_algorithm) {
+        (Some(name), Some(alg)) if *alg != drive.algorithm => format!(" · {name} · {alg}"),
+        (Some(name), _) => format!(" · {name}"),
+        (None, _) => String::new(),
+    }
+}
+
 fn render_single_drive_log_box(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -189,10 +199,7 @@ fn render_single_drive_log_box(
         DriveRunStatus::Cancelled => "STOP".to_owned(),
     };
 
-    let folder_part = match &drive.current_folder {
-        Some(name) => format!(" · {name}"),
-        None => String::new(),
-    };
+    let folder_part = folder_title_part(drive);
 
     let title_left = format!(
         " [{}] {} {} [{}]{} ({}/{}) ",
@@ -736,6 +743,20 @@ mod tests {
 
     use crate::tui::theme::DEFAULT as TEST_THEME;
 
+    #[test]
+    fn box_title_names_the_folder_algorithm_only_when_it_differs_from_the_drive() {
+        let mut app = four_drive_state();
+        let drive = &mut app.drives[0];
+        assert_eq!(drive.algorithm, "XPRESS4K");
+        drive.current_folder = Some("Modding".to_owned());
+        drive.current_folder_algorithm = Some("LZX".to_owned());
+        assert_eq!(folder_title_part(drive), " · Modding · LZX");
+        drive.current_folder_algorithm = Some("XPRESS4K".to_owned());
+        assert_eq!(folder_title_part(drive), " · Modding");
+        drive.current_folder = None;
+        assert_eq!(folder_title_part(drive), "");
+    }
+
     fn four_drive_state() -> AppState {
         let plans = ["C", "D", "E", "F"]
             .into_iter()
@@ -775,6 +796,7 @@ mod tests {
             folder_name: "FolderA".to_owned(),
             path: r"C:\FolderA".to_owned(),
             command: r#"(cd "C:\FolderA") compact /C /S /A /I /EXE:XPRESS4K"#.to_owned(),
+            algorithm: "XPRESS4K".to_owned(),
         });
         app.apply_event(RunnerEvent::FolderDirCount {
             drive_idx: 0,
@@ -1016,6 +1038,7 @@ mod tests {
                 folder_name: name.to_owned(),
                 path: path.to_owned(),
                 command: format!(r#"(cd "{path}") compact /C /S /A /I /EXE:{alg}"#),
+                algorithm: alg.to_owned(),
             });
             app.apply_event(RunnerEvent::FolderDirCount {
                 drive_idx: i,
