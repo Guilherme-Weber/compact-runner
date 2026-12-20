@@ -209,6 +209,7 @@ impl FileCache {
     ) -> Result<Classified> {
         let conn = self.conn();
         let mut pending = Vec::new();
+        let mut recompress = Vec::new();
         let mut unchanged = 0u64;
         {
             let mut stmt = conn.prepare_cached(
@@ -229,10 +230,10 @@ impl FileCache {
                     .optional()?
                     .flatten()
                 };
-                if needs_compact(file, cached.as_ref(), algorithm) {
-                    pending.push(idx);
-                } else {
-                    unchanged += 1;
+                match file_action(file, cached.as_ref(), algorithm) {
+                    Action::Skip => unchanged += 1,
+                    Action::Compact => pending.push(idx),
+                    Action::Recompress => recompress.push(idx),
                 }
             }
         }
@@ -249,6 +250,7 @@ impl FileCache {
         }
         Ok(Classified {
             pending,
+            recompress,
             unchanged,
             stale,
         })
@@ -340,7 +342,11 @@ impl FileCache {
 /// Result of [`FileCache::classify`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Classified {
+    /// New, changed or not compressed: plain `compact /C`.
     pub pending: Vec<usize>,
+    /// Unchanged but compressed with another algorithm: `compact.exe` skips a compressed file
+    /// unless `/F` is given.
+    pub recompress: Vec<usize>,
     pub unchanged: u64,
     pub stale: Vec<String>,
 }
@@ -369,8 +375,36 @@ fn key_range(folder_key: &str) -> (String, String) {
 
 /// `true` when `file` must go to `compact.exe`: new, changed since it was recorded, or recorded
 /// with another algorithm.
+#[cfg(test)]
 pub fn needs_compact(file: &ListedFile, cached: Option<&CachedFile>, algorithm: &str) -> bool {
-    cached.is_none_or(|c| c.size != file.size || c.mtime != file.mtime || c.algorithm != algorithm)
+    file_action(file, cached, algorithm) != Action::Skip
+}
+
+/// What a listed file needs from `compact.exe` on this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Same size, time and algorithm as its cache entry.
+    Skip,
+    /// New, changed (a write leaves a WOF file uncompressed) or not compressed.
+    Compact,
+    /// Unchanged and compressed, but with another algorithm: needs `/F`, or `compact.exe`
+    /// skips it as already compressed and the cache would record the new algorithm falsely.
+    Recompress,
+}
+
+pub fn file_action(file: &ListedFile, cached: Option<&CachedFile>, algorithm: &str) -> Action {
+    let Some(c) = cached else {
+        return Action::Compact;
+    };
+    if c.size != file.size || c.mtime != file.mtime {
+        Action::Compact
+    } else if c.algorithm == algorithm {
+        Action::Skip
+    } else if c.outcome == Outcome::Incompressible {
+        Action::Compact
+    } else {
+        Action::Recompress
+    }
 }
 
 /// `true` for a cached key below `prefix` (`folder_key` plus `\\`) that the walk did not find
@@ -595,6 +629,19 @@ mod tests {
             .classify(&now, "XPRESS4K", r"c:\s", true, false)
             .unwrap();
         assert_eq!(other_alg.unchanged, 0);
+        assert!(
+            other_alg.recompress.is_empty(),
+            "incompressible files need no /F"
+        );
+
+        cache
+            .record(&now[..1], &[Some(Outcome::Compressed)], "LZX")
+            .unwrap();
+        let switched = cache
+            .classify(&now, "XPRESS4K", r"c:\s", true, false)
+            .unwrap();
+        assert_eq!(switched.recompress, vec![0]);
+        assert_eq!(switched.pending, vec![1, 2]);
     }
 
     #[test]
@@ -685,6 +732,28 @@ mod tests {
         assert!(!needs_compact(&file, Some(&same), "LZX"));
         assert!(needs_compact(&file, None, "LZX"));
         assert!(needs_compact(&file, Some(&same), "XPRESS4K"));
+        // Not compressed under LZX: a plain compact tries the new algorithm.
+        assert_eq!(file_action(&file, Some(&same), "XPRESS4K"), Action::Compact);
+        for outcome in [Outcome::Compressed, Outcome::AlreadyCompressed] {
+            let compressed = CachedFile {
+                outcome,
+                ..same.clone()
+            };
+            assert_eq!(
+                file_action(&file, Some(&compressed), "XPRESS4K"),
+                Action::Recompress,
+                "{outcome:?}"
+            );
+            assert_eq!(file_action(&file, Some(&compressed), "LZX"), Action::Skip);
+            let written = CachedFile {
+                mtime: 6,
+                ..compressed
+            };
+            assert_eq!(
+                file_action(&file, Some(&written), "XPRESS4K"),
+                Action::Compact
+            );
+        }
         let resized = CachedFile {
             size: 11,
             ..same.clone()

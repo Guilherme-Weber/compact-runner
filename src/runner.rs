@@ -14,8 +14,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::cache::{
-    COMMAND_LINE_BUDGET, CacheError, FileCache, ListedFile, batch_outcomes, split_batches,
-    walk_files,
+    COMMAND_LINE_BUDGET, CacheError, FileCache, batch_outcomes, split_batches, walk_files,
 };
 use crate::config::{Algorithm, normalize_path_key};
 use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_incremental};
@@ -678,32 +677,48 @@ async fn run_folder_cached(
 
     let unchanged = classified.unchanged;
     let directories = walk.directories;
-    let pending: Vec<ListedFile> = {
-        let mut keep = vec![false; walk.files.len()];
+    let (pending, recompress) = {
+        // 0 = skip, 1 = compact, 2 = compact /F.
+        let mut mark = vec![0u8; walk.files.len()];
         for idx in classified.pending {
-            keep[idx] = true;
+            mark[idx] = 1;
         }
-        walk.files
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(file, keep)| keep.then_some(file))
-            .collect()
+        for idx in classified.recompress {
+            mark[idx] = 2;
+        }
+        let mut pending = Vec::new();
+        let mut recompress = Vec::new();
+        for (file, mark) in walk.files.into_iter().zip(mark) {
+            match mark {
+                1 => pending.push(file),
+                2 => recompress.push(file),
+                _ => {}
+            }
+        }
+        (pending, recompress)
     };
 
     let _ = tx.send(RunnerEvent::FolderDirCount {
         drive_idx,
-        dirs_total: pending.len() as u64,
+        dirs_total: (pending.len() + recompress.len()) as u64,
         counting_done: true,
     });
-    send_info(
-        drive_idx,
-        tx,
+    let info = if recompress.is_empty() {
         trf!(
             "File cache: {0} unchanged file(s) skipped, {1} to compact",
             unchanged,
             pending.len()
-        ),
-    );
+        )
+    } else {
+        trf!(
+            "File cache: {0} unchanged file(s) skipped, {1} to compact, {2} to recompress with {3} (/F)",
+            unchanged,
+            pending.len(),
+            recompress.len(),
+            algorithm
+        )
+    };
+    send_info(drive_idx, tx, info);
 
     let mut acc = FolderParseAccumulator::default();
     let mut status = FolderStatus::Completed;
@@ -714,13 +729,21 @@ async fn run_folder_cached(
         .map(OsString::from)
         .collect();
 
-    for range in split_batches(&pending, COMMAND_LINE_BUDGET) {
+    let mut force_args = base_args.clone();
+    force_args.push(OsString::from("/F"));
+    let groups = [(&pending, &base_args), (&recompress, &force_args)];
+    let batches = groups.iter().flat_map(|&(files, args)| {
+        split_batches(files, COMMAND_LINE_BUDGET)
+            .into_iter()
+            .map(move |range| (&files[range], args))
+    });
+
+    for (batch, group_args) in batches {
         if cancel.is_cancelled() {
             status = FolderStatus::Cancelled;
             break;
         }
-        let batch = &pending[range];
-        let mut args = base_args.clone();
+        let mut args = group_args.clone();
         args.extend(batch.iter().map(|f| f.path.clone().into_os_string()));
 
         let mut child = match spawn_compact(&args, None, drive_idx, tx, job) {
@@ -1453,17 +1476,18 @@ The compression ratio is 2,0 to 1.
             rescan: false,
             skip_reparse: true,
         };
-        let plan = |force: bool| {
+        let plan_with = |algorithm: Algorithm, force: bool| {
             crate::discovery::plan_run(
                 crate::discovery::PlanRequest::SingleFolder {
                     path: &folder,
-                    algorithm: Algorithm::Lzx,
+                    algorithm,
                     force,
                 },
                 &crate::config::AppConfig::default(),
             )
             .unwrap()
         };
+        let plan = |force: bool| plan_with(Algorithm::Lzx, force);
 
         let first = run_to_end(plan(false), &cache).await;
         let drive = &first.drives[0];
@@ -1503,6 +1527,21 @@ The compression ratio is 2,0 to 1.
             store.entries_under(&folder_key).unwrap().len(),
             2,
             "deleted file pruned"
+        );
+
+        // Another algorithm: the compressed file needs /F (without it compact.exe prints nothing
+        // for it and the cache would claim XPRESS4K); the incompressible one is simply tried.
+        let chart_key =
+            normalize_path_key(&folder.join("Album").join("notes.chart").to_string_lossy());
+        let switched = run_to_end(plan_with(Algorithm::Xpress4k, false), &cache).await;
+        assert_eq!(switched.drives[0].files_unchanged, 0);
+        assert_eq!(switched.drives[0].files_compressed, 2);
+        let entries = store.entries_under(&folder_key).unwrap();
+        assert_eq!(entries[&chart_key].algorithm, "XPRESS4K");
+        assert_eq!(
+            entries[&chart_key].outcome,
+            crate::cache::Outcome::Compressed,
+            "recompressed with /F, not skipped"
         );
 
         let _ = run_to_end(plan(true), &cache).await;
