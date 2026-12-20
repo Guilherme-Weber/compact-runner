@@ -117,7 +117,7 @@ Quando a verificação de atualização encontra uma versão nova, o menu pergun
 
 ## Teclas da TUI
 
-A caixa de log de uma unidade sai da tela quando aquela unidade termina, e as que continuam ocupam o espaço. Uma unidade indisponível (`OFF`) nunca ganha caixa. O painel de status mantém todas as unidades, inclusive as `OFF`. No fim da execução, voltam as caixas de todas as unidades disponíveis (`r`).
+O título da caixa de log mostra o algoritmo da unidade e a pasta em andamento; quando uma regra `[[folders]]` dá outro algoritmo a essa pasta, o título o acrescenta (`C: XPRESS4K [RUN] · Modding · LZX`). A caixa de log de uma unidade sai da tela quando aquela unidade termina, e as que continuam ocupam o espaço. Uma unidade indisponível (`OFF`) nunca ganha caixa. O painel de status mantém todas as unidades, inclusive as `OFF`. No fim da execução, voltam as caixas de todas as unidades disponíveis (`r`).
 
 | Tecla | Ação |
 | --- | --- |
