@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.3.1] - 2026-12-20
+
 ### Corrigido
 
 - Cache de arquivos: quando o algoritmo de uma pasta mudava (uma regra `[[folders]]` nova, por

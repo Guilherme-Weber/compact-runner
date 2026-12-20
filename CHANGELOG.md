@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
 ### Fixed
 
 - File cache: when a folder's algorithm changed (a new `[[folders]]` rule, for example), files
