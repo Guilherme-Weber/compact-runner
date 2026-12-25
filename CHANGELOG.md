@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
 ### Added
 
 - The final report lists the errors by reason, with the first files of each (up to 200 per folder

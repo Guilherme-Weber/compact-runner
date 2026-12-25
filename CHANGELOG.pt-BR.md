@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.5.0] - 2026-12-25
+
 ### Adicionado
 
 - O relatório final lista os erros por motivo, com os primeiros arquivos de cada um (até 200 por
