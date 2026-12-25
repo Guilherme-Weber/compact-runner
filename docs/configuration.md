@@ -88,6 +88,8 @@ Without `/F`, `compact.exe` skips files that are already compressed. A file that
 - A file compressed with another algorithm (its folder's rule changed) is sent with `/F`. Without `/F`, `compact.exe` skips a file that is already compressed, whatever the algorithm.
 - Deleted files leave the cache.
 
+A cache written by 0.3.2 or older is converted to a smaller layout at the first run. Those versions do not read the new layout: they warn and run without the cache.
+
 The drive's log shows how many files were skipped. The final report adds a `Cache:` line, and the JSON report has `files_unchanged`.
 
 | To | Do |
@@ -104,6 +106,8 @@ The drive's log shows how many files were skipped. The final report adds a `Cach
 
 ## Start menu
 
+Opened with a double click, the program shows the menu in the Windows Terminal that comes in `terminal\`. Delete that folder to stay in the classic console. The window has no tabs, shells or settings, because it runs as administrator; its `settings\settings.json` is rewritten at every start, so edits to it do not last. Selecting text with the mouse needs `Shift` while the mouse is on (`m`).
+
 | Option | Action |
 | --- | --- |
 | `[1]` (default, `Enter`) | Compress every drive and folder in the configuration |
@@ -117,7 +121,7 @@ When the update check finds a newer release, the menu asks whether to install it
 
 ## TUI keys
 
-The title of a drive's log box shows the drive's algorithm and the running folder; when a `[[folders]]` rule gives that folder another algorithm, the title adds it (`C: XPRESS4K [RUN] · Modding · LZX`). The log box of a drive leaves the screen when that drive finishes, and the remaining drives take the space. A drive that is not available (`OFF`) never gets a box. The status panel keeps every drive, `OFF` ones included. When the run ends, the boxes of all available drives come back (`r`).
+The title of a drive's log box shows the drive's algorithm and the running folder; when a `[[folders]]` rule gives that folder another algorithm, the title adds it (`C: XPRESS4K RUN · Games · LZX`). The log box of a drive leaves the screen when that drive finishes, and the remaining drives take the space. A drive that is not available (`OFF`) never gets a box. The status panel keeps every drive, `OFF` ones included. When the run ends, the boxes of all available drives come back (`r`).
 
 | Key | Action |
 | --- | --- |
@@ -127,7 +131,7 @@ The title of a drive's log box shows the drive's algorithm and the running folde
 | `f` / `G` / `End` | Resume following the end of the log |
 | `z` | Zoom the focused box to full screen and back |
 | `r` | Switch between the log boxes and the final report |
-| `t` | Cycle themes (`default`, `nord`, `gruvbox`, `dracula`, `mono`); `NO_COLOR` forces `mono` |
+| `t` | Cycle themes (`default`, `nord`, `gruvbox`, `dracula`, `light`, `mono`); `NO_COLOR` forces `mono` |
 | `m` | Toggle mouse capture (click focuses, wheel scrolls; turn off to select text) |
 | `s` (after the run) | Save the report to `compact-report-YYYYMMDD-HHMMSS.txt` |
 | `?` | Help popup |

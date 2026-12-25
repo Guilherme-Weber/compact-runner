@@ -5,6 +5,7 @@ mod shots;
 pub mod state;
 pub mod theme;
 pub mod ui;
+mod widgets;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,13 +19,18 @@ use ratatui::crossterm::event::{
 use tokio::time;
 
 use crate::discovery::DrivePlan;
+use crate::i18n::trf;
 use crate::platform::{ChildJobObject, wait_console_stop};
 use crate::report::FinalReport;
 use crate::runner::{ActiveRun, CacheOptions, RunStep};
+use crate::terminal::TaskbarProgress;
 
 pub use self::session::TerminalSession;
 use self::session::lower_code;
 use self::state::{ActiveView, AppState};
+
+/// Shortest time between two frames: events in between are drawn together.
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 /// External effects requested by the pure keyboard controller (testable without a terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +169,17 @@ fn handle_mouse(app: &mut AppState, m: MouseEvent) -> bool {
     }
 }
 
+fn taskbar_progress(app: &AppState) -> TaskbarProgress {
+    let percent = (app.overall_ratio() * 100.0) as u8;
+    if app.all_done {
+        TaskbarProgress::Hidden
+    } else if app.cancelling {
+        TaskbarProgress::Paused(percent)
+    } else {
+        TaskbarProgress::Normal(percent)
+    }
+}
+
 /// Runs the full interactive Ratatui interface until completion and user exit.
 pub async fn run_tui(
     session: &mut TerminalSession,
@@ -177,21 +194,29 @@ pub async fn run_tui(
     let mut run = ActiveRun::start(plans, elevated, &job, cache);
 
     let mut tick = time::interval(Duration::from_millis(120));
+    tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut next_frame = time::Instant::now();
     let mut dirty = true;
     let mut should_exit = false;
     let mut exit_when_done = false;
 
     let loop_res: Result<()> = async {
         loop {
-            if std::mem::take(&mut dirty) {
-                session.draw(|f, t| ui::render(f, &mut app, t))?;
-            }
-
             if should_exit {
                 break;
             }
 
+            let now = time::Instant::now();
+            if dirty && now >= next_frame {
+                dirty = false;
+                next_frame = now + FRAME_INTERVAL;
+                session.set_progress(taskbar_progress(&app));
+                session.draw(|f, t| ui::render(f, &mut app, t))?;
+            }
+
             tokio::select! {
+                _ = time::sleep_until(next_frame), if dirty => {}
+
                 _ = wait_console_stop() => {
                     if app.all_done || app.cancelling {
                         should_exit = true;
@@ -217,9 +242,6 @@ pub async fn run_tui(
                             }
                         }
                         RunStep::AllWorkersDone => {
-                            while let Some(next_ev) = run.try_recv_event() {
-                                app.apply_event(next_ev);
-                            }
                             app.set_final_report(run.build_report(false));
                             if exit_when_done {
                                 should_exit = true;
@@ -260,8 +282,8 @@ pub async fn run_tui(
                                             );
                                             let path = PathBuf::from(&filename);
                                             app.status_notice = match rep.export_to_file(&path) {
-                                                Ok(()) => Some(format!("Salvo em {filename}")),
-                                                Err(err) => Some(format!("Erro ao salvar: {err}")),
+                                                Ok(()) => Some(trf!("Saved to {0}", filename)),
+                                                Err(err) => Some(trf!("Could not save: {0}", err)),
                                             };
                                             dirty = true;
                                         }

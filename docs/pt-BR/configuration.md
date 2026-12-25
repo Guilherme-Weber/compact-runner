@@ -88,6 +88,8 @@ O `compact-runner.cache.sqlite`, ao lado do `.exe`, registra cada arquivo que o 
 - Um arquivo compactado com outro algoritmo (a regra da pasta mudou) vai com `/F`. Sem `/F`, o `compact.exe` pula um arquivo que já está compactado, seja qual for o algoritmo.
 - Arquivos apagados saem do cache.
 
+Um cache gravado pela 0.3.2 ou anterior é convertido para um formato menor na primeira execução. Essas versões não leem o formato novo: avisam e rodam sem o cache.
+
 O log da unidade mostra quantos arquivos foram pulados. O relatório final ganha a linha `Cache:`, e o relatório JSON traz `files_unchanged`.
 
 | Para | Faça |
@@ -104,6 +106,8 @@ O log da unidade mostra quantos arquivos foram pulados. O relatório final ganha
 
 ## Menu inicial
 
+Aberto com dois cliques, o programa mostra o menu no Windows Terminal que vem em `terminal\`. Apague essa pasta para continuar no console clássico. A janela não tem abas, shells nem configurações, porque roda como administrador; o `settings\settings.json` dela é regravado a cada início, então edições nele não duram. Para selecionar texto com o mouse ligado (`m`), segure `Shift`.
+
 | Opção | Ação |
 | --- | --- |
 | `[1]` (padrão, `Enter`) | Compacta todas as unidades e pastas da configuração |
@@ -117,7 +121,7 @@ Quando a verificação de atualização encontra uma versão nova, o menu pergun
 
 ## Teclas da TUI
 
-O título da caixa de log mostra o algoritmo da unidade e a pasta em andamento; quando uma regra `[[folders]]` dá outro algoritmo a essa pasta, o título o acrescenta (`C: XPRESS4K [RUN] · Modding · LZX`). A caixa de log de uma unidade sai da tela quando aquela unidade termina, e as que continuam ocupam o espaço. Uma unidade indisponível (`OFF`) nunca ganha caixa. O painel de status mantém todas as unidades, inclusive as `OFF`. No fim da execução, voltam as caixas de todas as unidades disponíveis (`r`).
+O título da caixa de log mostra o algoritmo da unidade e a pasta em andamento; quando uma regra `[[folders]]` dá outro algoritmo a essa pasta, o título o acrescenta (`C: XPRESS4K RUN · Games · LZX`). A caixa de log de uma unidade sai da tela quando aquela unidade termina, e as que continuam ocupam o espaço. Uma unidade indisponível (`OFF`) nunca ganha caixa. O painel de status mantém todas as unidades, inclusive as `OFF`. No fim da execução, voltam as caixas de todas as unidades disponíveis (`r`).
 
 | Tecla | Ação |
 | --- | --- |
@@ -127,7 +131,7 @@ O título da caixa de log mostra o algoritmo da unidade e a pasta em andamento; 
 | `f` / `G` / `End` | Volta a acompanhar o fim do log |
 | `z` | Amplia a caixa em foco para a tela inteira e volta |
 | `r` | Alterna entre as caixas de log e o relatório final |
-| `t` | Troca o tema (`default`, `nord`, `gruvbox`, `dracula`, `mono`); `NO_COLOR` força o `mono` |
+| `t` | Troca o tema (`default`, `nord`, `gruvbox`, `dracula`, `light`, `mono`); `NO_COLOR` força o `mono` |
 | `m` | Liga e desliga a captura do mouse (clique foca, roda rola; desligue para selecionar texto) |
 | `s` (depois da execução) | Salva o relatório em `compact-report-AAAAMMDD-HHMMSS.txt` |
 | `?` | Janela de ajuda |

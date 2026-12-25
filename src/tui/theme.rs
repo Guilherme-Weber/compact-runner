@@ -15,7 +15,20 @@ pub struct Theme {
     pub ok: Color,
     pub warn: Color,
     pub fail: Color,
+    /// Empty track of the meters.
     pub dim: Color,
+    /// Background of the highlighted row.
+    pub selected: Color,
+    /// Gradient of the meters, left to right.
+    pub low: Color,
+    pub mid: Color,
+    pub high: Color,
+}
+
+impl Theme {
+    pub fn is_mono(self) -> bool {
+        self.accent == Color::Reset
+    }
 }
 
 const fn rgb(hex: u32) -> Color {
@@ -38,7 +51,11 @@ pub const DEFAULT: Theme = Theme {
     ok: rgb(0x34D399),
     warn: rgb(0xFBBF24),
     fail: Color::Rgb(235, 80, 80),
-    dim: Color::Rgb(62, 66, 80),
+    dim: Color::Rgb(42, 44, 54),
+    selected: Color::Rgb(48, 54, 70),
+    low: rgb(0x4338CA),
+    mid: rgb(0x7E57C2),
+    high: rgb(0xFF8A65),
 };
 
 const NORD: Theme = Theme {
@@ -52,7 +69,11 @@ const NORD: Theme = Theme {
     ok: rgb(0xa3be8c),
     warn: rgb(0xebcb8b),
     fail: rgb(0xbf616a),
-    dim: rgb(0x4c566a),
+    dim: rgb(0x3b4252),
+    selected: rgb(0x3b4252),
+    low: rgb(0x5e81ac),
+    mid: rgb(0x88c0d0),
+    high: rgb(0xa3be8c),
 };
 
 const GRUVBOX: Theme = Theme {
@@ -66,7 +87,11 @@ const GRUVBOX: Theme = Theme {
     ok: rgb(0xb8bb26),
     warn: rgb(0xfabd2f),
     fail: rgb(0xfb4934),
-    dim: rgb(0x665c54),
+    dim: rgb(0x3c3836),
+    selected: rgb(0x3c3836),
+    low: rgb(0x458588),
+    mid: rgb(0x8ec07c),
+    high: rgb(0xfabd2f),
 };
 
 const DRACULA: Theme = Theme {
@@ -80,7 +105,30 @@ const DRACULA: Theme = Theme {
     ok: rgb(0x50fa7b),
     warn: rgb(0xf1fa8c),
     fail: rgb(0xff5555),
-    dim: rgb(0x6272a4),
+    dim: rgb(0x343746),
+    selected: rgb(0x44475a),
+    low: rgb(0x6272a4),
+    mid: rgb(0xbd93f9),
+    high: rgb(0xff79c6),
+};
+
+/// For terminals with a light background.
+const LIGHT: Theme = Theme {
+    name: "light",
+    border: rgb(0xa8afbd),
+    border_focus: rgb(0x1d4ed8),
+    title: rgb(0x111827),
+    text: rgb(0x1f2937),
+    label: rgb(0x5b6475),
+    accent: rgb(0x1d4ed8),
+    ok: rgb(0x047857),
+    warn: rgb(0xb45309),
+    fail: rgb(0xb91c1c),
+    dim: rgb(0xd5d9e2),
+    selected: rgb(0xdbe4f8),
+    low: rgb(0x4338ca),
+    mid: rgb(0x7e57c2),
+    high: rgb(0xe2603a),
 };
 
 /// Monochrome palette used when `NO_COLOR` is set (or chosen with `t`).
@@ -96,9 +144,13 @@ pub const MONO: Theme = Theme {
     warn: Color::Reset,
     fail: Color::Reset,
     dim: Color::Reset,
+    selected: Color::Reset,
+    low: Color::Reset,
+    mid: Color::Reset,
+    high: Color::Reset,
 };
 
-const ALL: &[Theme] = &[DEFAULT, NORD, GRUVBOX, DRACULA, MONO];
+const ALL: &[Theme] = &[DEFAULT, NORD, GRUVBOX, DRACULA, LIGHT, MONO];
 
 pub fn no_color_env() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
@@ -129,6 +181,7 @@ mod tests {
         assert!(seen.contains(&"nord"));
         assert!(seen.contains(&"gruvbox"));
         assert!(seen.contains(&"dracula"));
+        assert!(seen.contains(&"light"));
         assert!(seen.contains(&"mono"));
     }
 }

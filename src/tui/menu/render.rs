@@ -4,9 +4,9 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
 };
 
 use crate::i18n::{tr, trf};
@@ -15,6 +15,7 @@ use crate::update::{self, ReleaseInfo};
 
 use super::super::session::{MIN_HEIGHT, MIN_WIDTH, admin_badge, render_too_small};
 use super::super::theme::Theme;
+use super::super::widgets::{bold, key_hints, panel, selected};
 use super::state::{MenuMode, MenuState, UpdateBanner};
 
 pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState, t: Theme) {
@@ -49,10 +50,7 @@ pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState, t: Theme) {
             " [Enter] Start compression  [Tab] Change algorithm  [Ctrl+V] Paste path  [Ctrl+U] Clear  [Esc] Back ",
         ),
     };
-    frame.render_widget(
-        Paragraph::new(footer_text).style(Style::new().fg(t.label)),
-        footer_area,
-    );
+    frame.render_widget(Paragraph::new(key_hints(footer_text, t)), footer_area);
 
     match st.update_banner() {
         UpdateBanner::Offer(rel) => render_update_offer_modal(frame, area, rel, t),
@@ -79,13 +77,12 @@ fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t: Th
             trf!(" ✓ v{0} (up to date) ", update::current_version()),
             Style::new().fg(t.ok),
         ),
-        UpdateBanner::Offer(rel) => Span::styled(
-            trf!(" ! new version v{0} ", rel.version),
-            Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
-        ),
+        UpdateBanner::Offer(rel) => {
+            Span::styled(trf!(" ! new version v{0} ", rel.version), bold(t.warn))
+        }
         UpdateBanner::Applying(ver) => Span::styled(
             trf!(" {0} updating to v{1}... ", st.spinner_char(), ver),
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+            bold(t.accent),
         ),
         UpdateBanner::Failed(err) if err.is_offline() => Span::styled(
             trf!(" v{0} (offline / no release) ", update::current_version()),
@@ -93,18 +90,13 @@ fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t: Th
         ),
         UpdateBanner::Failed(err) => Span::styled(
             trf!(" ✗ update failed: {0} ", printable(&err.to_string())),
-            Style::new().fg(t.fail).add_modifier(Modifier::BOLD),
+            bold(t.fail),
         ),
     };
 
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(t.border))
+    let block = panel(t, false)
         .title(Line::from(vec![
-            Span::styled(
-                " compact-runner ",
-                Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(" compact-runner ", bold(t.title)),
             Span::styled("│ ", Style::new().fg(t.border)),
             admin_span,
             Span::raw(" "),
@@ -130,13 +122,10 @@ fn render_config_header(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t: Th
 }
 
 fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t: Theme) {
-    let block = Block::bordered()
-        .border_type(BorderType::Thick)
-        .border_style(Style::new().fg(t.border_focus))
-        .title(Span::styled(
-            tr(" What do you want to do? "),
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-        ));
+    let block = panel(t, true).title(Span::styled(
+        tr(" What do you want to do? "),
+        bold(t.accent),
+    ));
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -169,22 +158,17 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t
         let opt_rect = Rect::new(inner.x, y, inner.width, 2);
         st.push_option_rect(idx, opt_rect);
 
-        let selected = idx == st.selected();
-        let prefix = if selected { " ▸ " } else { "   " };
-        let title_style = if selected {
-            Style::new()
-                .fg(t.accent)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        let is_selected = idx == st.selected();
+        let prefix = if is_selected { " ▸ " } else { "   " };
+        let title_style = if is_selected {
+            selected(t)
         } else {
-            Style::new().fg(t.title).add_modifier(Modifier::BOLD)
+            bold(t.title)
         };
 
         let lines = vec![
             Line::from(vec![
-                Span::styled(
-                    prefix,
-                    Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(prefix, bold(t.accent)),
                 Span::styled(format!(" {title} "), title_style),
             ]),
             Line::from(Span::styled(
@@ -198,13 +182,7 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t
 }
 
 fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t: Theme) {
-    let block = Block::bordered()
-        .border_type(BorderType::Thick)
-        .border_style(Style::new().fg(t.border_focus))
-        .title(Span::styled(
-            tr(" Compress one folder "),
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-        ));
+    let block = panel(t, true).title(Span::styled(tr(" Compress one folder "), bold(t.accent)));
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -241,10 +219,7 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(
-                prompt,
-                Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(prompt, bold(t.accent)),
             Span::styled(visible_text, Style::new().fg(t.text)),
         ])),
         input_area,
@@ -262,15 +237,12 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t
     frame.set_cursor_position((cursor_x, input_area.y));
 
     let status_line = if let Some(err) = st.input_error() {
-        Line::from(Span::styled(
-            format!("! {err}"),
-            Style::new().fg(t.fail).add_modifier(Modifier::BOLD),
-        ))
+        Line::from(Span::styled(format!("! {err}"), bold(t.fail)))
     } else if let Some(path) = st.current_input_path() {
         if st.input_dir_exists() {
             Line::from(Span::styled(
                 trf!("✓ Folder found: {0}", path.display()),
-                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+                bold(t.ok),
             ))
         } else {
             Line::from(Span::styled(
@@ -288,12 +260,7 @@ fn render_single_folder_box(frame: &mut Frame<'_>, area: Rect, st: &MenuState, t
 
     let alg_line = Line::from(vec![
         Span::styled(tr("Algorithm: "), Style::new().fg(t.label)),
-        Span::styled(
-            format!(" {} ", st.selected_algorithm()),
-            Style::new()
-                .fg(t.accent)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
-        ),
+        Span::styled(format!(" {} ", st.selected_algorithm()), selected(t)),
         Span::styled(
             tr("  (press Tab to switch between XPRESS4K / XPRESS8K / XPRESS16K / LZX)"),
             Style::new().fg(t.label),
@@ -343,10 +310,7 @@ fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInf
     let lines = vec![
         Line::from(vec![
             Span::styled(tr("New version available: "), Style::new().fg(t.text)),
-            Span::styled(
-                format!("v{}", rel.version),
-                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("v{}", rel.version), bold(t.ok)),
             Span::styled(
                 trf!("  (current: v{0})", update::current_version()),
                 Style::new().fg(t.label),
@@ -361,26 +325,18 @@ fn render_update_offer_modal(frame: &mut Frame<'_>, area: Rect, rel: &ReleaseInf
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled(
-                "  [Y / S] ",
-                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled("  [Y / S] ", bold(t.ok)),
             Span::styled(tr("Update now and restart    "), Style::new().fg(t.text)),
-            Span::styled(
-                "[N / Esc] ",
-                Style::new().fg(t.label).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled("[N / Esc] ", bold(t.label)),
             Span::styled(tr("Continue without updating"), Style::new().fg(t.label)),
         ]),
     ];
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
+    let block = panel(t, true)
         .border_style(Style::new().fg(t.warn))
         .title(Span::styled(
             tr(" Auto-Updater — New Release "),
-            Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
+            bold(t.warn),
         ));
 
     frame.render_widget(
@@ -406,7 +362,7 @@ fn render_update_applying_modal(
                 spinner,
                 version
             ),
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+            bold(t.accent),
         )),
         Line::from(Span::styled(
             tr("   Please wait — the program will restart automatically."),
@@ -414,13 +370,11 @@ fn render_update_applying_modal(
         )),
     ];
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
+    let block = panel(t, true)
         .border_style(Style::new().fg(t.accent))
         .title(Span::styled(
             tr(" Updating compact-runner "),
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+            bold(t.accent),
         ));
 
     frame.render_widget(Paragraph::new(lines).block(block), popup);

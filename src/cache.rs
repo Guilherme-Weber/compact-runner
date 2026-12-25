@@ -9,19 +9,24 @@
 //! written since and is not sent again.
 //!
 //! Storage: SQLite next to the executable ([`CACHE_FILENAME`]), WAL mode, one transaction per
-//! batch. A database of another program or of another cache layout is never written.
+//! batch. Each folder path is stored once and its files point to it (ADR 0008); layout 1 kept the
+//! full path in every row and is converted on the first open. A database of another program or of
+//! an unknown layout is never written.
+//!
+//! [`FileCache::scan_folder`] walks and compares one directory at a time: only the files that need
+//! `compact.exe` stay in memory, and the connection is free for the other drives in between.
 
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::ffi::{OsStr, OsString};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::normalize_path_key;
+use crate::config::{Algorithm, normalize_path_key};
 
 /// File name of the cache, next to `compact-runner.exe` (portable, like the configuration).
 pub const CACHE_FILENAME: &str = "compact-runner.cache.sqlite";
@@ -33,9 +38,21 @@ pub fn exe_cache_path() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(|dir| dir.join(CACHE_FILENAME)))
 }
 
-/// Version of the cache layout (`PRAGMA user_version`). A file with another version is refused:
-/// the user deletes it (it is only a cache) or a later version migrates it explicitly.
-pub const SCHEMA_VERSION: i64 = 1;
+/// Version of the cache layout (`PRAGMA user_version`). Layout 1 is converted on open; a file with
+/// any other version is refused (the user deletes it: it is only a cache).
+pub const SCHEMA_VERSION: i64 = 2;
+
+const CREATE_TABLES: &str = "
+    CREATE TABLE dirs (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
+    CREATE TABLE files (
+        dir INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        algorithm INTEGER NOT NULL,
+        outcome INTEGER NOT NULL,
+        PRIMARY KEY (dir, name)
+    ) WITHOUT ROWID;";
 
 /// `PRAGMA application_id` of a compact-runner cache ("crun"): a file without it is never written.
 pub const APPLICATION_ID: i64 = 0x6372_756E;
@@ -112,46 +129,159 @@ impl Outcome {
     }
 }
 
+/// Database code of an algorithm (never reuse or renumber one).
+const fn algorithm_code(algorithm: Algorithm) -> i64 {
+    match algorithm {
+        Algorithm::Xpress4k => 1,
+        Algorithm::Xpress8k => 2,
+        Algorithm::Xpress16k => 3,
+        Algorithm::Lzx => 4,
+    }
+}
+
+const fn algorithm_from_code(code: i64) -> Option<Algorithm> {
+    match code {
+        1 => Some(Algorithm::Xpress4k),
+        2 => Some(Algorithm::Xpress8k),
+        3 => Some(Algorithm::Xpress16k),
+        4 => Some(Algorithm::Lzx),
+        _ => None,
+    }
+}
+
 /// One cached file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CachedFile {
     pub size: u64,
     /// Last-write time in `FILETIME` ticks.
     pub mtime: u64,
-    pub algorithm: String,
+    pub algorithm: Algorithm,
     pub outcome: Outcome,
 }
 
-/// One file found by [`walk_files`].
+/// A folder of the walk, shared by the files found in it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ListedDir {
+    path: PathBuf,
+    /// [`normalize_path_key`] of the folder as a parent (`c:\foo`, `c:` for the root).
+    key: String,
+}
+
+impl ListedDir {
+    fn new(path: PathBuf) -> Self {
+        // Normalized with a child on the end, so the last component gets the same treatment as
+        // in the key of a file inside it.
+        let child = normalize_path_key(&path.join("x").to_string_lossy());
+        let key = child
+            .strip_suffix('x')
+            .unwrap_or(&child)
+            .trim_end_matches('\\')
+            .to_owned();
+        Self { path, key }
+    }
+}
+
+/// One file found by [`FileCache::scan_folder`]. The folder path is shared: a drive can have
+/// more than a million of these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedFile {
-    pub path: PathBuf,
-    /// [`normalize_path_key`] of `path`.
-    pub key: String,
+    dir: Arc<ListedDir>,
+    name: OsString,
     pub size: u64,
     /// Last-write time in `FILETIME` ticks.
     pub mtime: u64,
 }
 
 impl ListedFile {
-    pub fn new(path: PathBuf, size: u64, mtime: u64) -> Self {
-        let key = normalize_path_key(&path.to_string_lossy());
+    #[cfg(test)]
+    pub fn new(path: &Path, size: u64, mtime: u64) -> Self {
         Self {
-            path,
-            key,
+            dir: Arc::new(ListedDir::new(path.parent().unwrap().to_path_buf())),
+            name: path.file_name().unwrap().to_owned(),
             size,
             mtime,
         }
     }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.path.join(&self.name)
+    }
+
+    /// [`normalize_path_key`] of the path.
+    pub fn key(&self) -> String {
+        format!("{}\\{}", self.dir.key, name_key(&self.name))
+    }
 }
 
-/// The SQLite cache, shared by the drive workers (one short transaction at a time).
+/// Last component of a [`normalize_path_key`] key.
+fn name_key(name: &OsStr) -> String {
+    name.to_string_lossy().trim_end().to_ascii_lowercase()
+}
+
+/// What to look for in [`FileCache::scan_folder`].
+#[derive(Debug, Clone, Copy)]
+pub struct ScanOptions {
+    pub algorithm: Algorithm,
+    pub recursive: bool,
+    /// Subfolders that are reparse points are left out.
+    pub skip_reparse: bool,
+    /// Ignores the cached entries: every file is pending.
+    pub rescan: bool,
+}
+
+#[derive(Debug)]
+pub enum ScanError {
+    /// The folder itself could not be read.
+    Folder,
+    Cache(CacheError),
+}
+
+impl From<CacheError> for ScanError {
+    fn from(e: CacheError) -> Self {
+        Self::Cache(e)
+    }
+}
+
+impl From<rusqlite::Error> for ScanError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Cache(e.into())
+    }
+}
+
+/// Result of [`FileCache::scan_folder`].
+#[derive(Debug, Default)]
+pub struct Scan {
+    /// New, changed or not compressed: plain `compact /C`.
+    pub pending: Vec<ListedFile>,
+    /// Unchanged but compressed with another algorithm: `compact.exe` skips a compressed file
+    /// unless `/F` is given.
+    pub recompress: Vec<ListedFile>,
+    pub unchanged: u64,
+    pub directories: u64,
+    /// Files left out because their path is longer than [`COMPACT_MAX_PATH`].
+    pub too_long: u64,
+    /// The first of them, for the warning.
+    pub first_too_long: Option<PathBuf>,
+    /// Entries of files that are gone could not be deleted (the scan itself is good).
+    pub prune_error: Option<CacheError>,
+}
+
+/// Cached entries the walk did not find.
+#[derive(Debug, Default)]
+struct Stale {
+    files: Vec<(i64, String)>,
+    dirs: Vec<i64>,
+}
+
+/// The SQLite cache, shared by the drive workers (one short query or transaction at a time).
 pub struct FileCache {
     conn: Mutex<Connection>,
 }
 
 impl FileCache {
-    /// Opens (or creates) the cache at `path`. Refuses a file of another program or layout.
+    /// Opens (or creates) the cache at `path` and converts an older layout, which takes a few
+    /// seconds on a cache with millions of files ([`needs_upgrade`] tells beforehand). Refuses a
+    /// file of another program or of an unknown layout.
     pub fn open(path: &Path) -> Result<Self> {
         Self::init(Connection::open(path)?)
     }
@@ -161,10 +291,10 @@ impl FileCache {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))?;
         let app_id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let version = user_version(&conn)?;
         if app_id == 0 {
             let tables: i64 =
                 conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
@@ -172,24 +302,23 @@ impl FileCache {
                 return Err(CacheError::NotACache);
             }
             conn.execute_batch(&format!(
-                "PRAGMA application_id = {APPLICATION_ID};
+                "BEGIN IMMEDIATE;
+                 PRAGMA application_id = {APPLICATION_ID};
                  PRAGMA user_version = {SCHEMA_VERSION};
-                 CREATE TABLE files (
-                     key TEXT PRIMARY KEY,
-                     size INTEGER NOT NULL,
-                     mtime INTEGER NOT NULL,
-                     algorithm TEXT NOT NULL,
-                     outcome INTEGER NOT NULL
-                 ) WITHOUT ROWID;"
+                 {CREATE_TABLES}
+                 COMMIT;"
             ))?;
         } else if app_id != APPLICATION_ID {
             return Err(CacheError::NotACache);
-        } else if version != SCHEMA_VERSION {
+        } else if !matches!(version, 1 | SCHEMA_VERSION) {
             return Err(CacheError::Schema { found: version });
         }
         // An in-memory database answers "memory"; a file switches to WAL.
         let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-        conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA cache_size = -32768;")?;
+        if version == 1 && app_id != 0 {
+            upgrade_from_v1(&mut conn)?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -201,88 +330,194 @@ impl FileCache {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Splits the files a walk found into the ones `compact.exe` must get (`pending`, indices
-    /// into `files`) and the unchanged ones, and lists the cached keys below `folder_key` the
-    /// walk did not find (`stale`). `rescan` ignores the cached entries: every file is pending.
-    pub fn classify(
+    /// Lists the files of `root` (and of its subfolders when `recursive`), hidden and system
+    /// files included, as `compact /A` sees them, and compares each with its cached entry:
+    /// the result has only the files `compact.exe` must get. A subfolder that is a reparse point
+    /// (junction, symbolic link) is skipped when `skip_reparse`; otherwise it is followed once (a
+    /// loop is cut). Entries of files that are gone are deleted. `Ok(None)` when cancelled.
+    pub fn scan_folder(
         &self,
-        files: &[ListedFile],
-        algorithm: &str,
-        folder_key: &str,
-        recursive: bool,
-        rescan: bool,
-    ) -> Result<Classified> {
-        let conn = self.conn();
-        let mut pending = Vec::new();
-        let mut recompress = Vec::new();
-        let mut unchanged = 0u64;
-        {
-            let mut stmt = conn.prepare_cached(
-                "SELECT size, mtime, algorithm, outcome FROM files WHERE key = ?1",
-            )?;
-            for (idx, file) in files.iter().enumerate() {
-                let cached = if rescan {
-                    None
-                } else {
-                    stmt.query_row(params![file.key], |r| {
-                        Ok(cached_from_columns(
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                        ))
-                    })
-                    .optional()?
-                    .flatten()
+        root: &Path,
+        opts: ScanOptions,
+        cancel: &CancellationToken,
+    ) -> std::result::Result<Option<Scan>, ScanError> {
+        let mut scan = Scan::default();
+        let mut stale = Stale::default();
+        let mut visited: HashSet<i64> = HashSet::new();
+        let mut followed: HashSet<PathBuf> = HashSet::new();
+        let mut pending = vec![root.to_path_buf()];
+        let mut first = true;
+
+        while let Some(path) = pending.pop() {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            let entries = match std::fs::read_dir(&path) {
+                Ok(entries) => entries,
+                Err(_) if first => return Err(ScanError::Folder),
+                Err(_) => continue,
+            };
+            first = false;
+            scan.directories += 1;
+
+            let dir = Arc::new(ListedDir::new(path));
+            let dir_units = dir.path.as_os_str().encode_wide_len();
+            // `C:\` already ends with the separator.
+            let separator = usize::from(!dir.path.as_os_str().as_encoded_bytes().ends_with(b"\\"));
+            let mut files = Vec::new();
+            for entry in entries.flatten() {
+                let Ok(md) = entry.metadata() else {
+                    continue;
                 };
-                match file_action(file, cached.as_ref(), algorithm) {
-                    Action::Skip => unchanged += 1,
-                    Action::Compact => pending.push(idx),
-                    Action::Recompress => recompress.push(idx),
+                let (size, mtime, attributes) = file_facts(&md);
+                if !md.is_dir() {
+                    let name = entry.file_name();
+                    if dir_units + separator + name.encode_wide_len() > COMPACT_MAX_PATH {
+                        scan.too_long += 1;
+                        scan.first_too_long.get_or_insert_with(|| entry.path());
+                        continue;
+                    }
+                    files.push(ListedFile {
+                        dir: Arc::clone(&dir),
+                        name,
+                        size,
+                        mtime,
+                    });
+                    continue;
                 }
+                if !opts.recursive {
+                    continue;
+                }
+                let path = entry.path();
+                if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    if opts.skip_reparse {
+                        continue;
+                    }
+                    let Ok(target) = std::fs::canonicalize(&path) else {
+                        continue;
+                    };
+                    if !followed.insert(target) {
+                        continue;
+                    }
+                }
+                pending.push(path);
+            }
+            if let Some(id) = self.classify_dir(&dir.key, files, opts, &mut scan, &mut stale)? {
+                visited.insert(id);
             }
         }
 
-        let listed: HashSet<&str> = files.iter().map(|f| f.key.as_str()).collect();
-        let (low, high) = key_range(folder_key);
-        let mut stmt = conn.prepare_cached("SELECT key FROM files WHERE key >= ?1 AND key < ?2")?;
-        let mut stale = Vec::new();
-        for key in stmt.query_map(params![low, high], |r| r.get::<_, String>(0))? {
-            let key = key?;
-            if is_stale(&key, &low, &listed, recursive) {
-                stale.push(key);
+        if opts.recursive {
+            let root_key = ListedDir::new(root.to_path_buf()).key;
+            stale.dirs = self.dirs_not_in(&root_key, &visited)?;
+        }
+        scan.prune_error = self.prune(&stale).err();
+        Ok(Some(scan))
+    }
+
+    /// Sorts the files of one folder into `scan` and lists its cached names that are gone.
+    /// Returns the folder's row, if it has one.
+    fn classify_dir(
+        &self,
+        dir_key: &str,
+        files: Vec<ListedFile>,
+        opts: ScanOptions,
+        scan: &mut Scan,
+        stale: &mut Stale,
+    ) -> Result<Option<i64>> {
+        let (id, mut cached) = self.cached_in_dir(dir_key)?;
+        for file in files {
+            let known = cached.get_mut(&name_key(&file.name)).map(|(entry, seen)| {
+                *seen = true;
+                *entry
+            });
+            let known = known.flatten().filter(|_| !opts.rescan);
+            match file_action(&file, known.as_ref(), opts.algorithm) {
+                Action::Skip => scan.unchanged += 1,
+                Action::Compact => scan.pending.push(file),
+                Action::Recompress => scan.recompress.push(file),
             }
         }
-        Ok(Classified {
-            pending,
-            recompress,
-            unchanged,
-            stale,
-        })
+        if let Some(id) = id {
+            stale.files.extend(
+                cached
+                    .into_iter()
+                    .filter(|(_, (_, seen))| !seen)
+                    .map(|(name, _)| (id, name)),
+            );
+        }
+        Ok(id)
+    }
+
+    /// Row of a folder and its cached files by name, each with a "seen by the walk" mark. A row
+    /// this version cannot read comes as `None`: the file is sent again and the row rewritten.
+    fn cached_in_dir(&self, dir_key: &str) -> Result<(Option<i64>, CachedDir)> {
+        let conn = self.conn();
+        let Some(id) = dir_id(&conn, dir_key)? else {
+            return Ok((None, HashMap::new()));
+        };
+        let mut stmt = conn.prepare_cached(
+            "SELECT name, size, mtime, algorithm, outcome FROM files WHERE dir = ?1",
+        )?;
+        let rows = stmt.query_map(params![id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                cached_from_columns(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+            ))
+        })?;
+        let mut cached = HashMap::new();
+        for row in rows {
+            let (name, entry) = row?;
+            cached.insert(name, (entry, false));
+        }
+        Ok((Some(id), cached))
+    }
+
+    /// Cached folders at or below `folder_key` that are not in `visited`.
+    fn dirs_not_in(&self, folder_key: &str, visited: &HashSet<i64>) -> Result<Vec<i64>> {
+        let conn = self.conn();
+        let mut ids = dirs_under(&conn, folder_key)?;
+        ids.retain(|id| !visited.contains(id));
+        Ok(ids)
+    }
+
+    fn prune(&self, stale: &Stale) -> Result<()> {
+        if stale.files.is_empty() && stale.dirs.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached("DELETE FROM files WHERE dir = ?1 AND name = ?2")?;
+            for (dir, name) in &stale.files {
+                stmt.execute(params![dir, name])?;
+            }
+        }
+        delete_dirs(&tx, &stale.dirs)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Every cached file at or below `folder_key` (a [`normalize_path_key`] key).
     #[cfg(test)]
     pub fn entries_under(&self, folder_key: &str) -> Result<HashMap<String, CachedFile>> {
-        let (low, high) = key_range(folder_key);
         let conn = self.conn();
-        let mut stmt = conn.prepare_cached(
-            "SELECT key, size, mtime, algorithm, outcome FROM files WHERE key >= ?1 AND key < ?2",
-        )?;
-        let rows = stmt.query_map(params![low, high], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        })?;
         let mut out = HashMap::new();
-        for row in rows {
-            let (key, size, mtime, algorithm, outcome) = row?;
-            if let Some(cached) = cached_from_columns(size, mtime, algorithm, outcome) {
-                out.insert(key, cached);
+        for id in dirs_under(&conn, folder_key)? {
+            let mut stmt = conn.prepare_cached(
+                "SELECT d.path || '\\' || f.name, f.size, f.mtime, f.algorithm, f.outcome
+                 FROM files f JOIN dirs d ON d.id = f.dir WHERE f.dir = ?1",
+            )?;
+            let rows = stmt.query_map(params![id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    cached_from_columns(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                ))
+            })?;
+            for row in rows {
+                if let (key, Some(cached)) = row? {
+                    out.insert(key, cached);
+                }
             }
         }
         Ok(out)
@@ -294,23 +529,37 @@ impl FileCache {
         &self,
         files: &[ListedFile],
         outcomes: &[Option<Outcome>],
-        algorithm: &str,
+        algorithm: Algorithm,
     ) -> Result<usize> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let mut written = 0;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO files (key, size, mtime, algorithm, outcome)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR REPLACE INTO files (dir, name, size, mtime, algorithm, outcome)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
+            // The walk lists a folder's files together: one folder lookup per run of files.
+            let mut current: Option<(&Arc<ListedDir>, i64)> = None;
             for (file, outcome) in files.iter().zip(outcomes) {
                 let (Some(outcome), Ok(size), Ok(mtime)) =
                     (outcome, i64::try_from(file.size), i64::try_from(file.mtime))
                 else {
                     continue;
                 };
-                stmt.execute(params![file.key, size, mtime, algorithm, outcome.code()])?;
+                let id = match current {
+                    Some((dir, id)) if Arc::ptr_eq(dir, &file.dir) => id,
+                    _ => ensure_dir(&tx, &file.dir.key)?,
+                };
+                current = Some((&file.dir, id));
+                stmt.execute(params![
+                    id,
+                    name_key(&file.name),
+                    size,
+                    mtime,
+                    algorithm_code(algorithm),
+                    outcome.code()
+                ])?;
                 written += 1;
             }
         }
@@ -318,56 +567,135 @@ impl FileCache {
         Ok(written)
     }
 
-    /// Removes the given keys (files that are gone).
-    pub fn forget(&self, keys: &[String]) -> Result<()> {
+    /// Removes every entry at or below `folder_key`: used after `/U` or `/F`, which change the
+    /// compression without changing the last-write time.
+    pub fn forget_under(&self, folder_key: &str) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare_cached("DELETE FROM files WHERE key = ?1")?;
-            for key in keys {
-                stmt.execute(params![key])?;
-            }
-        }
+        let ids = dirs_under(&tx, folder_key)?;
+        delete_dirs(&tx, &ids)?;
         tx.commit()?;
         Ok(())
     }
+}
 
-    /// Removes every entry at or below `folder_key`: used after `/U` or `/F`, which change the
-    /// compression without changing the last-write time.
-    pub fn forget_under(&self, folder_key: &str) -> Result<usize> {
-        let (low, high) = key_range(folder_key);
-        let conn = self.conn();
-        Ok(conn.execute(
-            "DELETE FROM files WHERE key >= ?1 AND key < ?2",
-            params![low, high],
-        )?)
+type CachedDir = HashMap<String, (Option<CachedFile>, bool)>;
+
+fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+fn dir_id(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    conn.prepare_cached("SELECT id FROM dirs WHERE path = ?1")?
+        .query_row(params![key], |r| r.get(0))
+        .optional()
+}
+
+fn ensure_dir(conn: &Connection, key: &str) -> rusqlite::Result<i64> {
+    if let Some(id) = dir_id(conn, key)? {
+        return Ok(id);
     }
+    conn.prepare_cached("INSERT INTO dirs (path) VALUES (?1)")?
+        .execute(params![key])?;
+    Ok(conn.last_insert_rowid())
 }
 
-/// Result of [`FileCache::classify`].
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Classified {
-    /// New, changed or not compressed: plain `compact /C`.
-    pub pending: Vec<usize>,
-    /// Unchanged but compressed with another algorithm: `compact.exe` skips a compressed file
-    /// unless `/F` is given.
-    pub recompress: Vec<usize>,
-    pub unchanged: u64,
-    pub stale: Vec<String>,
+/// Rows of the folder `folder_key` and of everything below it.
+fn dirs_under(conn: &Connection, folder_key: &str) -> rusqlite::Result<Vec<i64>> {
+    let (low, high) = key_range(folder_key);
+    conn.prepare_cached("SELECT id FROM dirs WHERE path = ?1 OR (path >= ?2 AND path < ?3)")?
+        .query_map(params![folder_key, low, high], |r| r.get(0))?
+        .collect()
 }
 
-/// A row this version cannot read is treated as absent: the file is sent again and the row
-/// rewritten.
-fn cached_from_columns(
-    size: i64,
-    mtime: i64,
-    algorithm: String,
-    outcome: i64,
-) -> Option<CachedFile> {
+fn delete_dirs(tx: &Transaction<'_>, ids: &[i64]) -> rusqlite::Result<()> {
+    let mut files = tx.prepare_cached("DELETE FROM files WHERE dir = ?1")?;
+    let mut dirs = tx.prepare_cached("DELETE FROM dirs WHERE id = ?1")?;
+    for id in ids {
+        files.execute(params![id])?;
+        dirs.execute(params![id])?;
+    }
+    Ok(())
+}
+
+/// `true` when opening the cache at `path` will convert it from layout 1 first. Any doubt is
+/// `false`: [`FileCache::open`] reports the real error.
+pub fn needs_upgrade(path: &Path) -> bool {
+    use rusqlite::OpenFlags;
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .and_then(|conn| {
+            let owner: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+            Ok(owner == APPLICATION_ID && user_version(&conn)? == 1)
+        })
+        .unwrap_or(false)
+}
+
+/// Converts layout 1 (`files(key, ...)`, one full path per row, algorithm as text) in one
+/// transaction, so a crash leaves the old cache whole, and gives the freed space back.
+fn upgrade_from_v1(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another instance may have converted it while this one waited for the lock.
+    let converts = user_version(&tx)? == 1;
+    if converts {
+        tx.execute_batch(&format!(
+            "ALTER TABLE files RENAME TO files_v1;{CREATE_TABLES}"
+        ))?;
+        {
+            let mut old =
+                tx.prepare("SELECT key, size, mtime, algorithm, outcome FROM files_v1")?;
+            let mut insert = tx.prepare("INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+            let mut ids: HashMap<String, i64> = HashMap::new();
+            let mut rows = old.query([])?;
+            while let Some(row) = rows.next()? {
+                let key = row.get_ref(0)?.as_str().unwrap_or_default();
+                let algorithm = row.get_ref(3)?.as_str().unwrap_or_default();
+                let (Some((dir, name)), Some(algorithm)) =
+                    (key.rsplit_once('\\'), algorithm_from_name(algorithm))
+                else {
+                    continue;
+                };
+                let id = if let Some(id) = ids.get(dir) {
+                    *id
+                } else {
+                    let id = ensure_dir(&tx, dir)?;
+                    ids.insert(dir.to_owned(), id);
+                    id
+                };
+                insert.execute(params![
+                    id,
+                    name,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    algorithm_code(algorithm),
+                    row.get::<_, i64>(4)?
+                ])?;
+            }
+        }
+        tx.execute_batch("DROP TABLE files_v1;")?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    tx.commit()?;
+    // Best effort: without room for the copy the cache works the same, only larger.
+    if converts {
+        let _ = conn.execute_batch("VACUUM;");
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+    Ok(())
+}
+
+fn algorithm_from_name(name: &str) -> Option<Algorithm> {
+    use clap::ValueEnum;
+    Algorithm::value_variants()
+        .iter()
+        .copied()
+        .find(|a| a.as_compact_arg() == name)
+}
+
+fn cached_from_columns(size: i64, mtime: i64, algorithm: i64, outcome: i64) -> Option<CachedFile> {
     Some(CachedFile {
         size: u64::try_from(size).ok()?,
         mtime: u64::try_from(mtime).ok()?,
-        algorithm,
+        algorithm: algorithm_from_code(algorithm)?,
         outcome: Outcome::from_code(outcome)?,
     })
 }
@@ -381,7 +709,7 @@ fn key_range(folder_key: &str) -> (String, String) {
 /// `true` when `file` must go to `compact.exe`: new, changed since it was recorded, or recorded
 /// with another algorithm.
 #[cfg(test)]
-pub fn needs_compact(file: &ListedFile, cached: Option<&CachedFile>, algorithm: &str) -> bool {
+pub fn needs_compact(file: &ListedFile, cached: Option<&CachedFile>, algorithm: Algorithm) -> bool {
     file_action(file, cached, algorithm) != Action::Skip
 }
 
@@ -397,7 +725,7 @@ pub enum Action {
     Recompress,
 }
 
-pub fn file_action(file: &ListedFile, cached: Option<&CachedFile>, algorithm: &str) -> Action {
+pub fn file_action(file: &ListedFile, cached: Option<&CachedFile>, algorithm: Algorithm) -> Action {
     let Some(c) = cached else {
         return Action::Compact;
     };
@@ -412,15 +740,6 @@ pub fn file_action(file: &ListedFile, cached: Option<&CachedFile>, algorithm: &s
     }
 }
 
-/// `true` for a cached key below `prefix` (`folder_key` plus `\\`) that the walk did not find
-/// (deleted or renamed file). A non-recursive walk only vouches for the files directly in the
-/// folder.
-pub fn is_stale(key: &str, prefix: &str, listed: &HashSet<&str>, recursive: bool) -> bool {
-    key.strip_prefix(prefix)
-        .is_some_and(|rest| recursive || !rest.contains('\\'))
-        && !listed.contains(key)
-}
-
 /// Splits `files` into consecutive batches whose paths fit in `budget` command-line units
 /// (each path quoted, plus a separating space). A path longer than the budget gets a batch of
 /// its own.
@@ -429,7 +748,7 @@ pub fn split_batches(files: &[ListedFile], budget: usize) -> Vec<Range<usize>> {
     let mut start = 0;
     let mut used = 0usize;
     for (idx, file) in files.iter().enumerate() {
-        let cost = command_line_cost(&file.path);
+        let cost = command_line_cost(file);
         if idx > start && used + cost > budget {
             batches.push(start..idx);
             start = idx;
@@ -444,15 +763,15 @@ pub fn split_batches(files: &[ListedFile], budget: usize) -> Vec<Range<usize>> {
 }
 
 /// UTF-16 units one path takes on the command line: quotes and the separating space included.
-pub fn command_line_cost(path: &Path) -> usize {
-    path.as_os_str().encode_wide_len() + 3
+pub fn command_line_cost(file: &ListedFile) -> usize {
+    file.path().as_os_str().encode_wide_len() + 3
 }
 
 trait EncodeWideLen {
     fn encode_wide_len(&self) -> usize;
 }
 
-impl EncodeWideLen for std::ffi::OsStr {
+impl EncodeWideLen for OsStr {
     #[cfg(windows)]
     fn encode_wide_len(&self) -> usize {
         use std::os::windows::ffi::OsStrExt;
@@ -470,97 +789,18 @@ impl EncodeWideLen for std::ffi::OsStr {
 /// as already compressed, but only a clean batch (no error, not cancelled, exit code 0) vouches
 /// for that: otherwise the file is not recorded and goes again next run.
 pub fn batch_outcomes(
-    keys: &[&str],
+    keys: &[String],
     reported: &HashMap<String, (u64, u64)>,
     clean: bool,
 ) -> Vec<Option<Outcome>> {
     keys.iter()
-        .map(|key| match reported.get(*key) {
+        .map(|key| match reported.get(key) {
             Some(&(original, compressed)) if compressed < original => Some(Outcome::Compressed),
             Some(_) => Some(Outcome::Incompressible),
             None if clean => Some(Outcome::AlreadyCompressed),
             None => None,
         })
         .collect()
-}
-
-/// Files found below a folder.
-#[derive(Debug, Default)]
-pub struct Walk {
-    pub files: Vec<ListedFile>,
-    pub directories: u64,
-    /// Subfolders that could not be read (access denied, removed during the walk).
-    pub unreadable: u64,
-    /// Files left out because their path is longer than [`COMPACT_MAX_PATH`].
-    pub too_long: u64,
-    /// The first of them, for the warning.
-    pub first_too_long: Option<PathBuf>,
-}
-
-/// Lists the files of `root` (and of its subfolders when `recursive`), hidden and system files
-/// included, as `compact /A` sees them. A subfolder that is a reparse point (junction, symbolic
-/// link) is skipped when `skip_reparse`; otherwise it is followed once (a loop is cut). Returns
-/// `Ok(None)` when cancelled.
-pub fn walk_files(
-    root: &Path,
-    recursive: bool,
-    skip_reparse: bool,
-    cancel: &CancellationToken,
-) -> io::Result<Option<Walk>> {
-    let mut walk = Walk::default();
-    let mut followed: HashSet<PathBuf> = HashSet::new();
-    let mut pending = vec![root.to_path_buf()];
-    let mut first = true;
-
-    while let Some(dir) = pending.pop() {
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(err) if first => return Err(err),
-            Err(_) => {
-                walk.unreadable += 1;
-                continue;
-            }
-        };
-        first = false;
-        walk.directories += 1;
-
-        for entry in entries.flatten() {
-            let Ok(md) = entry.metadata() else {
-                continue;
-            };
-            let (size, mtime, attributes) = file_facts(&md);
-            if md.is_dir() {
-                if !recursive {
-                    continue;
-                }
-                let path = entry.path();
-                if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    if skip_reparse {
-                        continue;
-                    }
-                    let Ok(target) = std::fs::canonicalize(&path) else {
-                        continue;
-                    };
-                    if !followed.insert(target) {
-                        continue;
-                    }
-                }
-                pending.push(path);
-            } else {
-                let path = entry.path();
-                if path.as_os_str().encode_wide_len() > COMPACT_MAX_PATH {
-                    walk.too_long += 1;
-                    walk.first_too_long.get_or_insert(path);
-                    continue;
-                }
-                walk.files.push(ListedFile::new(path, size, mtime));
-            }
-        }
-    }
-    Ok(Some(walk))
 }
 
 #[cfg(windows)]
@@ -588,8 +828,20 @@ fn file_facts(md: &std::fs::Metadata) -> (u64, u64, u32) {
 mod tests {
     use super::*;
 
+    const LZX: Algorithm = Algorithm::Lzx;
+    const XPRESS4K: Algorithm = Algorithm::Xpress4k;
+
+    fn options(algorithm: Algorithm) -> ScanOptions {
+        ScanOptions {
+            algorithm,
+            recursive: true,
+            skip_reparse: true,
+            rescan: false,
+        }
+    }
+
     fn listed(path: &str, size: u64, mtime: u64) -> ListedFile {
-        ListedFile::new(PathBuf::from(path), size, mtime)
+        ListedFile::new(Path::new(path), size, mtime)
     }
 
     #[test]
@@ -605,14 +857,14 @@ mod tests {
             Some(Outcome::Compressed),
             Some(Outcome::AlreadyCompressed),
         ];
-        assert_eq!(cache.record(&files, &outcomes, "LZX").unwrap(), 3);
+        assert_eq!(cache.record(&files, &outcomes, LZX).unwrap(), 3);
 
         let under = cache.entries_under(r"c:\songs").unwrap();
         assert_eq!(under.len(), 2, "c:\\songs2 is a sibling, not a child");
         let ogg = &under[r"c:\songs\a\song.ogg"];
         assert_eq!((ogg.size, ogg.mtime), (100, 7));
         assert_eq!(ogg.outcome, Outcome::Incompressible);
-        assert_eq!(ogg.algorithm, "LZX");
+        assert_eq!(ogg.algorithm, LZX);
 
         assert_eq!(cache.entries_under("c:").unwrap().len(), 3);
     }
@@ -626,23 +878,33 @@ mod tests {
             listed(r"C:\S\deleted.png", 5, 1),
         ];
         cache
-            .record(&old, &[Some(Outcome::Incompressible); 3], "LZX")
+            .record(&old, &[Some(Outcome::Incompressible); 3], LZX)
             .unwrap();
         let now = vec![
             listed(r"C:\S\same.ogg", 100, 1),
             listed(r"C:\S\edited.ini", 12, 2),
             listed(r"C:\S\new.chart", 7, 3),
         ];
-        let got = cache.classify(&now, "LZX", r"c:\s", true, false).unwrap();
-        assert_eq!(got.pending, vec![1, 2]);
+        let classify = |algorithm: Algorithm, rescan: bool| {
+            let (mut scan, mut stale) = (Scan::default(), Stale::default());
+            let opts = ScanOptions {
+                rescan,
+                ..options(algorithm)
+            };
+            cache
+                .classify_dir(r"c:\s", now.clone(), opts, &mut scan, &mut stale)
+                .unwrap()
+                .expect("the folder has a row");
+            let stale: Vec<String> = stale.files.into_iter().map(|(_, name)| name).collect();
+            (scan, stale)
+        };
+        let (got, stale) = classify(LZX, false);
+        assert_eq!(got.pending, now[1..]);
         assert_eq!(got.unchanged, 1);
-        assert_eq!(got.stale, vec![r"c:\s\deleted.png".to_owned()]);
+        assert_eq!(stale, vec!["deleted.png".to_owned()]);
 
-        let rescan = cache.classify(&now, "LZX", r"c:\s", true, true).unwrap();
-        assert_eq!(rescan.pending, vec![0, 1, 2]);
-        let other_alg = cache
-            .classify(&now, "XPRESS4K", r"c:\s", true, false)
-            .unwrap();
+        assert_eq!(classify(LZX, true).0.pending, now);
+        let (other_alg, _) = classify(XPRESS4K, false);
         assert_eq!(other_alg.unchanged, 0);
         assert!(
             other_alg.recompress.is_empty(),
@@ -650,13 +912,11 @@ mod tests {
         );
 
         cache
-            .record(&now[..1], &[Some(Outcome::Compressed)], "LZX")
+            .record(&now[..1], &[Some(Outcome::Compressed)], LZX)
             .unwrap();
-        let switched = cache
-            .classify(&now, "XPRESS4K", r"c:\s", true, false)
-            .unwrap();
-        assert_eq!(switched.recompress, vec![0]);
-        assert_eq!(switched.pending, vec![1, 2]);
+        let (switched, _) = classify(XPRESS4K, false);
+        assert_eq!(switched.recompress, now[..1]);
+        assert_eq!(switched.pending, now[1..]);
     }
 
     #[test]
@@ -664,7 +924,7 @@ mod tests {
         let cache = FileCache::open_in_memory().unwrap();
         let files = vec![listed(r"C:\x\a.bin", 1, 1), listed(r"C:\x\b.bin", 1, 1)];
         let written = cache
-            .record(&files, &[Some(Outcome::Compressed), None], "LZX")
+            .record(&files, &[Some(Outcome::Compressed), None], LZX)
             .unwrap();
         assert_eq!(written, 1);
         assert!(
@@ -680,11 +940,12 @@ mod tests {
         let cache = FileCache::open_in_memory().unwrap();
         let files = vec![listed(r"C:\a\1", 1, 1), listed(r"C:\ab\2", 1, 1)];
         cache
-            .record(&files, &[Some(Outcome::Compressed); 2], "LZX")
+            .record(&files, &[Some(Outcome::Compressed); 2], LZX)
             .unwrap();
-        assert_eq!(cache.forget_under(r"c:\a").unwrap(), 1);
-        assert_eq!(cache.entries_under("c:").unwrap().len(), 1);
-        cache.forget(&[r"c:\ab\2".to_owned()]).unwrap();
+        cache.forget_under(r"c:\a").unwrap();
+        let left = cache.entries_under("c:").unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), [r"c:\ab\2"]);
+        cache.forget_under(r"c:\ab").unwrap();
         assert!(cache.entries_under("c:").unwrap().is_empty());
     }
 
@@ -725,7 +986,7 @@ mod tests {
                 .record(
                     &[listed(r"C:\k\f", 3, 4)],
                     &[Some(Outcome::Compressed)],
-                    "LZX",
+                    LZX,
                 )
                 .unwrap();
         }
@@ -741,68 +1002,103 @@ mod tests {
         let same = CachedFile {
             size: 10,
             mtime: 5,
-            algorithm: "LZX".to_owned(),
+            algorithm: LZX,
             outcome: Outcome::Incompressible,
         };
-        assert!(!needs_compact(&file, Some(&same), "LZX"));
-        assert!(needs_compact(&file, None, "LZX"));
-        assert!(needs_compact(&file, Some(&same), "XPRESS4K"));
+        assert!(!needs_compact(&file, Some(&same), LZX));
+        assert!(needs_compact(&file, None, LZX));
+        assert!(needs_compact(&file, Some(&same), XPRESS4K));
         // Not compressed under LZX: a plain compact tries the new algorithm.
-        assert_eq!(file_action(&file, Some(&same), "XPRESS4K"), Action::Compact);
+        assert_eq!(file_action(&file, Some(&same), XPRESS4K), Action::Compact);
         for outcome in [Outcome::Compressed, Outcome::AlreadyCompressed] {
-            let compressed = CachedFile {
-                outcome,
-                ..same.clone()
-            };
+            let compressed = CachedFile { outcome, ..same };
             assert_eq!(
-                file_action(&file, Some(&compressed), "XPRESS4K"),
+                file_action(&file, Some(&compressed), XPRESS4K),
                 Action::Recompress,
                 "{outcome:?}"
             );
-            assert_eq!(file_action(&file, Some(&compressed), "LZX"), Action::Skip);
+            assert_eq!(file_action(&file, Some(&compressed), LZX), Action::Skip);
             let written = CachedFile {
                 mtime: 6,
                 ..compressed
             };
             assert_eq!(
-                file_action(&file, Some(&written), "XPRESS4K"),
+                file_action(&file, Some(&written), XPRESS4K),
                 Action::Compact
             );
         }
-        let resized = CachedFile {
-            size: 11,
-            ..same.clone()
-        };
-        assert!(needs_compact(&file, Some(&resized), "LZX"));
+        let resized = CachedFile { size: 11, ..same };
+        assert!(needs_compact(&file, Some(&resized), LZX));
         let rewritten = CachedFile { mtime: 6, ..same };
-        assert!(needs_compact(&file, Some(&rewritten), "LZX"));
+        assert!(needs_compact(&file, Some(&rewritten), LZX));
     }
 
     #[test]
-    fn stale_keys_respect_recursion() {
-        let entry = CachedFile {
-            size: 1,
-            mtime: 1,
-            algorithm: "LZX".to_owned(),
-            outcome: Outcome::Compressed,
-        };
-        let cached: HashMap<String, CachedFile> =
-            [r"c:\f\kept", r"c:\f\gone", r"c:\f\sub\gone", r"c:\fx\other"]
-                .into_iter()
-                .map(|k| (k.to_owned(), entry.clone()))
-                .collect();
-        let listed: HashSet<&str> = [r"c:\f\kept"].into_iter().collect();
+    fn folder_keys_survive_odd_roots() {
+        for (path, key) in [
+            (r"C:\", "c:"),
+            ("C:", "c:"),
+            ("", ""),
+            (r"C:\Foo\", r"c:\foo"),
+        ] {
+            assert_eq!(ListedDir::new(PathBuf::from(path)).key, key, "{path:?}");
+        }
+    }
 
-        let stale = |recursive: bool| {
-            let mut keys: Vec<&String> = cached
-                .keys()
-                .filter(|k| is_stale(k, r"c:\f\", &listed, recursive))
-                .collect();
-            keys.sort();
-            keys
-        };
-        assert_eq!(stale(false), vec![r"c:\f\gone"]);
-        assert_eq!(stale(true), vec![r"c:\f\gone", r"c:\f\sub\gone"]);
+    #[test]
+    fn keys_match_the_full_path_normalization() {
+        for path in [r"C:\file.TXT", r"C:\Foo \Bar\name.ext ", r"\\?\C:\Foo\x"] {
+            assert_eq!(listed(path, 1, 1).key(), normalize_path_key(path), "{path}");
+        }
+        assert_eq!(
+            listed(r"C:\Dir\file", 1, 1).path(),
+            Path::new(r"C:\Dir\file")
+        );
+    }
+
+    #[test]
+    fn upgrades_layout_1_and_keeps_every_entry() {
+        let dir = std::env::temp_dir().join(format!("compact_cache_v1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CACHE_FILENAME);
+        assert!(!needs_upgrade(&path), "a missing file is not created");
+        assert!(!path.exists());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                r"PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = 1;
+                 CREATE TABLE files (key TEXT PRIMARY KEY, size INTEGER NOT NULL,
+                     mtime INTEGER NOT NULL, algorithm TEXT NOT NULL, outcome INTEGER NOT NULL
+                 ) WITHOUT ROWID;
+                 INSERT INTO files VALUES
+                     ('c:\a\1.bin', 10, 5, 'LZX', 1), ('c:\a\b\2.bin', 11, 6, 'XPRESS4K', 2),
+                     ('c:\a\3.bin', 12, 7, 'LZX', 3), ('c:\root.bin', 13, 8, 'XPRESS16K', 1),
+                     ('c:\a\odd.bin', 1, 1, 'ZIP', 1);"
+            ))
+            .unwrap();
+        assert!(needs_upgrade(&path));
+
+        let cache = FileCache::open(&path).unwrap();
+        let entries = cache.entries_under("c:").unwrap();
+        assert_eq!(entries.len(), 4, "the unknown algorithm is dropped");
+        assert_eq!(
+            entries[r"c:\a\b\2.bin"],
+            CachedFile {
+                size: 11,
+                mtime: 6,
+                algorithm: XPRESS4K,
+                outcome: Outcome::Incompressible,
+            }
+        );
+        assert_eq!(entries[r"c:\a\3.bin"].outcome, Outcome::AlreadyCompressed);
+        assert_eq!(entries[r"c:\root.bin"].algorithm, Algorithm::Xpress16k);
+        drop(cache);
+        assert!(!needs_upgrade(&path));
+        let again = FileCache::open(&path).unwrap();
+        assert_eq!(again.entries_under("c:").unwrap().len(), 4);
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -813,7 +1109,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let keys = [r"c:\x\text.log", r"c:\x\song.ogg", r"c:\x\done.bin"];
+        let keys = [r"c:\x\text.log", r"c:\x\song.ogg", r"c:\x\done.bin"].map(str::to_owned);
         assert_eq!(
             batch_outcomes(&keys, &reported, true),
             vec![
@@ -826,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn walk_lists_files_and_cuts_on_cancel() {
+    fn scan_lists_files_prunes_gone_ones_and_cuts_on_cancel() {
         let base = std::env::temp_dir().join(format!("compact_walk_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("sub").join("deep")).unwrap();
@@ -834,20 +1130,44 @@ mod tests {
         std::fs::write(base.join("sub").join("mid.txt"), b"abcd").unwrap();
         std::fs::write(base.join("sub").join("deep").join("low.txt"), b"x").unwrap();
 
+        let cache = FileCache::open_in_memory().unwrap();
         let token = CancellationToken::new();
-        let deep = walk_files(&base, true, true, &token).unwrap().unwrap();
-        assert_eq!(deep.files.len(), 3);
+        let scan = |root: &Path, recursive: bool| {
+            let opts = ScanOptions {
+                recursive,
+                ..options(LZX)
+            };
+            cache.scan_folder(root, opts, &token)
+        };
+        let deep = scan(&base, true).unwrap().unwrap();
+        assert_eq!(deep.pending.len(), 3);
         assert_eq!(deep.directories, 3);
         let top = deep
-            .files
+            .pending
             .iter()
-            .find(|f| f.path.ends_with("top.txt"))
+            .find(|f| f.path().ends_with("top.txt"))
             .unwrap();
         assert_eq!(top.size, 3);
         assert!(top.mtime > 0);
+        cache
+            .record(&deep.pending, &[Some(Outcome::Compressed); 3], LZX)
+            .unwrap();
 
-        let flat = walk_files(&base, false, true, &token).unwrap().unwrap();
-        assert_eq!(flat.files.len(), 1);
+        let again = scan(&base, true).unwrap().unwrap();
+        assert_eq!((again.unchanged, again.pending.len()), (3, 0));
+        let flat = scan(&base, false).unwrap().unwrap();
+        assert_eq!(flat.unchanged, 1);
+        let root_key = normalize_path_key(&base.to_string_lossy());
+        let cached = || cache.entries_under(&root_key).unwrap().len();
+        assert_eq!(cached(), 3, "a flat scan does not vouch for the subfolders");
+
+        // A file and a whole folder that are gone leave the cache.
+        std::fs::remove_file(base.join("top.txt")).unwrap();
+        std::fs::remove_dir_all(base.join("sub").join("deep")).unwrap();
+        assert!(scan(&base, false).unwrap().unwrap().prune_error.is_none());
+        assert_eq!(cached(), 2);
+        scan(&base, true).unwrap().unwrap();
+        assert_eq!(cached(), 1);
 
         // A path compact.exe cannot take is left out and counted.
         let room = COMPACT_MAX_PATH + 1 - base.join("sub").as_os_str().encode_wide_len() - 1;
@@ -860,17 +1180,20 @@ mod tests {
         std::fs::write(&long_path, b"long").unwrap();
         let fits = base.join("sub").join(&long_name[1..]);
         std::fs::write(&fits, b"fits").unwrap();
-        let with_long = walk_files(&base, true, true, &token).unwrap().unwrap();
-        assert_eq!(with_long.files.len(), 4, "the 259-unit path stays");
+        let with_long = scan(&base, true).unwrap().unwrap();
+        assert_eq!(with_long.pending.len(), 1, "the 259-unit path stays");
         assert_eq!(with_long.too_long, 1);
         assert_eq!(
             with_long.first_too_long.as_deref(),
             Some(long_path.as_path())
         );
 
+        assert!(matches!(
+            scan(&base.join("missing"), true),
+            Err(ScanError::Folder)
+        ));
         token.cancel();
-        assert!(walk_files(&base, true, true, &token).unwrap().is_none());
-        assert!(walk_files(&base.join("missing"), true, true, &CancellationToken::new()).is_err());
+        assert!(scan(&base, true).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -879,7 +1202,7 @@ mod tests {
         let files: Vec<ListedFile> = (0..10)
             .map(|i| listed(&format!(r"C:\folder\file{i}.bin"), 1, 1))
             .collect();
-        let cost = command_line_cost(&files[0].path);
+        let cost = command_line_cost(&files[0]);
         let batches = split_batches(&files, cost * 3);
         assert_eq!(batches, vec![0..3, 3..6, 6..9, 9..10]);
         assert_eq!(
@@ -915,7 +1238,7 @@ mod tests {
                     prop_assert!(batch.end > batch.start);
                     let used: usize = files[batch.clone()]
                         .iter()
-                        .map(|f| command_line_cost(&f.path))
+                        .map(command_line_cost)
                         .sum();
                     prop_assert!(used <= budget || batch.len() == 1);
                     next = batch.end;
@@ -934,8 +1257,8 @@ mod tests {
                 ],
             ) {
                 let file = listed(r"C:\x\f.bin", size, mtime);
-                let cached = CachedFile { size, mtime, algorithm: "LZX".to_owned(), outcome };
-                prop_assert!(!needs_compact(&file, Some(&cached), "LZX"));
+                let cached = CachedFile { size, mtime, algorithm: LZX, outcome };
+                prop_assert!(!needs_compact(&file, Some(&cached), LZX));
                 prop_assert_eq!(Outcome::from_code(outcome.code()), Some(outcome));
             }
         }

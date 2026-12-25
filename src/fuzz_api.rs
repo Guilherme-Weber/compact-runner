@@ -20,7 +20,7 @@ use crate::config::{
 use crate::discovery::{CompactMode, MemFs, PlanRequest, plan_run_with_fs};
 use crate::parser::{FolderParseAccumulator, ParsedLine, parse_localized_u64};
 use crate::report::printable;
-use crate::update::{extract_exe_from_zip, parse_release_json, parse_version};
+use crate::update::{parse_release_json, parse_version, read_package};
 
 /// Panic hook of the targets (`fuzz_target!(init: ...)`): on Windows the `std::process::abort`
 /// of the default `libfuzzer-sys` hook exits through `__fastfail` (`STATUS_STACK_BUFFER_OVERRUN`),
@@ -134,10 +134,14 @@ pub fn release_json(data: &[u8]) {
     }
 }
 
-/// Release ZIP package (executable extraction in the auto-updater).
+/// Release ZIP package (what the auto-updater extracts from it).
 pub fn update_zip(data: &[u8]) {
-    if let Ok(exe) = extract_exe_from_zip(data) {
-        assert!(exe.starts_with(b"MZ"));
+    if let Ok(package) = read_package(data) {
+        assert!(package.exe.starts_with(b"MZ"));
+        for (rel, _) in &package.terminal {
+            assert!(!rel.starts_with('/') && !rel.contains([':', '\\']));
+            assert!(rel.split('/').all(|part| !part.is_empty() && part != ".."));
+        }
     }
 }
 

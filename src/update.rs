@@ -4,10 +4,11 @@
 //! - Checks `https://api.github.com/repos/<repo>/releases/latest` on a thread right at start,
 //!   with a short timeout (5 s); network failures never hang or block the program.
 //! - Downloads the `*-win64.zip` asset over HTTPS only, checks the official SHA-256 (`digest`
-//!   from the GitHub API) and the PE header (`MZ`), extracting **only** `compact-runner.exe`
-//!   (never overwrites the user's `compact-runner.toml`).
+//!   from the GitHub API) and the PE header (`MZ`), extracting **only** `compact-runner.exe` and
+//!   the files of `terminal\` (never overwrites the user's `compact-runner.toml`).
 //! - Swaps atomically (`compact-runner.exe` -> `.old`, `.new` -> `compact-runner.exe`) with
-//!   rollback on error and automatic removal of `.old` at the next start.
+//!   rollback on error and automatic removal of `.old` at the next start. A new portable terminal
+//!   is left in `terminal.new\`: the next start puts it in place (`crate::terminal`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,12 +19,16 @@ use tokio::sync::oneshot;
 
 use crate::config::validate_update_repo;
 use crate::i18n::{tr, trf};
+use crate::terminal;
+use crate::winhttp::HttpResponse;
 
 const EXE_NAME_IN_ZIP: &str = "compact-runner.exe";
 const OLD_SUFFIX: &str = ".compact-runner-old";
 const MAX_API_JSON: usize = 512 << 10; // 512 KiB
 const MAX_ZIP_BYTES: usize = 64 << 20; // 64 MiB
 const MAX_EXE_BYTES: usize = 64 << 20; // 64 MiB uncompressed (the exe is ~3 MB)
+const MAX_TERMINAL_BYTES: usize = 128 << 20; // 128 MiB uncompressed (~28 MB today)
+const MAX_TERMINAL_FILES: usize = 64; // 18 today
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -204,8 +209,11 @@ where
     let zip_bytes = fetch(&release.zip_url, MAX_ZIP_BYTES, DOWNLOAD_TIMEOUT, false)
         .map_err(UpdateError::Network)?;
     verify_sha256(&zip_bytes, release).map_err(UpdateError::Integrity)?;
-    let new_exe_bytes = extract_exe_from_zip(&zip_bytes).map_err(UpdateError::Integrity)?;
-    swap_executable(dir, target_exe, &new_exe_bytes).map_err(UpdateError::Install)?;
+    let package = read_package(&zip_bytes).map_err(UpdateError::Integrity)?;
+    swap_executable(dir, target_exe, &package.exe).map_err(UpdateError::Install)?;
+    // After the swap: the old program must not open a terminal its lockdown was not checked
+    // with. Best effort: without the terminal the program works in the console it is in.
+    terminal::stage(dir, &package.terminal);
 
     Ok(PendingRestart {
         exe: target_exe.to_path_buf(),
@@ -294,10 +302,21 @@ fn verify_sha256(bytes: &[u8], release: &ReleaseInfo) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// What the updater takes from a release ZIP.
+#[derive(Debug, Default)]
+pub(crate) struct Package {
+    pub(crate) exe: Vec<u8>,
+    /// Files of the portable terminal: path below `terminal/` and contents. Empty when the
+    /// package has none.
+    pub(crate) terminal: Vec<(String, Vec<u8>)>,
+}
+
+pub(crate) fn read_package(zip_bytes: &[u8]) -> Result<Package, String> {
     let cursor = std::io::Cursor::new(zip_bytes);
     let mut archive = zip::ZipArchive::new(cursor)
         .map_err(|_| tr("the downloaded file is not a valid ZIP").to_owned())?;
+    let mut package = Package::default();
+    let mut terminal_bytes = 0usize;
 
     for idx in 0..archive.len() {
         let mut entry = archive
@@ -310,34 +329,72 @@ pub(crate) fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> 
             .name()
             .map_err(|e| trf!("invalid entry name in the ZIP: {0}", e))?
             .into_owned();
-        let file_name = name.rsplit(['/', '\\']).next().unwrap_or(&name);
-        if file_name.eq_ignore_ascii_case(EXE_NAME_IN_ZIP) {
-            // The size in the ZIP header is not trusted (fuzzing found a 4 GB malloc):
-            // reserve and read at most MAX_EXE_BYTES, and reject anything larger (zip bomb).
-            let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
-            let mut out = Vec::with_capacity(declared.min(MAX_EXE_BYTES));
-            (&mut entry)
-                .take(MAX_EXE_BYTES as u64 + 1)
-                .read_to_end(&mut out)
-                .map_err(|e| trf!("could not extract the executable: {0}", e))?;
-            if out.len() > MAX_EXE_BYTES {
-                return Err(
-                    tr("the executable inside the package exceeds the maximum size").to_owned(),
-                );
+        if let Some(rel) = terminal_rel_path(&name) {
+            let room = MAX_TERMINAL_BYTES - terminal_bytes;
+            let bytes = read_capped(&mut entry, room)?;
+            terminal_bytes += bytes.len();
+            if package.terminal.len() == MAX_TERMINAL_FILES {
+                return Err(tr("a file inside the package exceeds the maximum size").to_owned());
             }
-            if !out.starts_with(b"MZ") {
+            package.terminal.push((rel.to_owned(), bytes));
+        } else if package.exe.is_empty()
+            && name
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|file| file.eq_ignore_ascii_case(EXE_NAME_IN_ZIP))
+        {
+            package.exe = read_capped(&mut entry, MAX_EXE_BYTES)?;
+            if !package.exe.starts_with(b"MZ") {
                 return Err(
                     tr("the extracted file is not a valid Windows executable (MZ)").to_owned(),
                 );
             }
-            return Ok(out);
         }
     }
 
-    Err(trf!(
-        "{0} not found inside the release package",
-        EXE_NAME_IN_ZIP
-    ))
+    if package.exe.is_empty() {
+        return Err(trf!(
+            "{0} not found inside the release package",
+            EXE_NAME_IN_ZIP
+        ));
+    }
+    Ok(package)
+}
+
+/// Contents of a ZIP entry. The size in its header is not trusted (fuzzing found a 4 GB malloc):
+/// reserves and reads at most `max` bytes and rejects anything larger (zip bomb).
+fn read_capped<R: Read>(
+    entry: &mut zip::read::ZipFile<'_, R>,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity(declared.min(max));
+    entry
+        .take(max as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| trf!("could not extract the package: {0}", e))?;
+    if out.len() > max {
+        return Err(tr("a file inside the package exceeds the maximum size").to_owned());
+    }
+    Ok(out)
+}
+
+/// Path below `terminal/` of a ZIP entry (`<package folder>/terminal/<path>`), or `None` for any
+/// other entry and for a path that could leave the folder. `settings/` is written by the program.
+fn terminal_rel_path(name: &str) -> Option<&str> {
+    let (_, inside) = name.split_once('/')?;
+    let rel = inside
+        .strip_prefix(terminal::TERMINAL_DIR)?
+        .strip_prefix('/')?;
+    let safe = !rel.contains(['\\', ':'])
+        && rel
+            .split('/')
+            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']));
+    let settings = rel
+        .split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case("settings"));
+    (safe && !settings).then_some(rel)
 }
 
 fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
@@ -371,7 +428,7 @@ fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<()
 // -----------------------------------------------------------------------------
 // HTTPS-only, manual redirect loop up to 5 hops (transport in `crate::winhttp`)
 
-pub(crate) fn split_https_url(url: &str) -> Result<(&str, &str), String> {
+fn split_https_url(url: &str) -> Result<(&str, &str), String> {
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| trf!("URL is not HTTPS: {0}", url))?;
@@ -382,12 +439,7 @@ pub(crate) fn split_https_url(url: &str) -> Result<(&str, &str), String> {
     Ok((host, path))
 }
 
-pub(crate) struct HttpResponse {
-    pub(crate) status: u32,
-    pub(crate) location: Option<String>,
-    pub(crate) body: Vec<u8>,
-}
-
+/// `fetch_once` gets the host and the path of a URL already checked here, on every hop.
 fn follow_redirects<F>(
     url: &str,
     max_bytes: usize,
@@ -396,11 +448,18 @@ fn follow_redirects<F>(
     mut fetch_once: F,
 ) -> Result<Vec<u8>, String>
 where
-    F: FnMut(&str, usize, Duration, bool) -> Result<HttpResponse, String>,
+    F: FnMut(&str, &str, usize, Duration, bool) -> Result<HttpResponse, String>,
 {
     let mut current = url.to_owned();
     for hop in 0..=5 {
-        let resp = fetch_once(&current, max_bytes, timeout, github_api_headers && hop == 0)?;
+        let (host, path) = split_https_url(&current)?;
+        let resp = fetch_once(
+            host,
+            path,
+            max_bytes,
+            timeout,
+            github_api_headers && hop == 0,
+        )?;
         match resp.status {
             200 => return Ok(resp.body),
             300..=399 => {
@@ -521,6 +580,18 @@ mod tests {
             writer.write_all(b"MZfake-pe-binary").unwrap();
             writer.start_file("compact-runner.toml", opts).unwrap();
             writer.write_all(b"should_not_overwrite = true").unwrap();
+            for name in [
+                "pkg/terminal/VERSION",
+                "pkg/terminal/a/b.png",
+                "pkg/terminal/../evil.dll",
+                "pkg/terminal/c:evil.dll",
+                "pkg/terminal/settings/settings.json",
+                "pkg/terminal/Settings/state.json",
+                "pkg/terminal/settings",
+            ] {
+                writer.start_file(name, opts).unwrap();
+                writer.write_all(b"9.9").unwrap();
+            }
             writer.finish().unwrap();
         }
 
@@ -535,8 +606,20 @@ mod tests {
         };
 
         verify_sha256(&zip_buf, &rel).unwrap();
-        let exe = extract_exe_from_zip(&zip_buf).unwrap();
-        assert_eq!(exe, b"MZfake-pe-binary");
+        let package = read_package(&zip_buf).unwrap();
+        assert_eq!(package.exe, b"MZfake-pe-binary");
+        let names: Vec<&str> = package.terminal.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["VERSION", "a/b.png"]);
+
+        let dir = std::env::temp_dir().join(format!("compact_stage_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        terminal::stage(&dir, &package.terminal);
+        let staged = dir.join("terminal.new");
+        assert_eq!(
+            std::fs::read(staged.join("a").join("b.png")).unwrap(),
+            b"9.9"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn make_zip_and_release(exe_bytes: &[u8]) -> (Vec<u8>, ReleaseInfo) {
@@ -569,8 +652,8 @@ mod tests {
             1024,
             CHECK_TIMEOUT,
             true,
-            |url, _, _, gh_headers| {
-                seen.push((url.to_owned(), gh_headers));
+            |host, path, _, _, gh_headers| {
+                seen.push((format!("{host}{path}"), gh_headers));
                 if seen.len() == 1 {
                     Ok(HttpResponse {
                         status: 302,
@@ -591,19 +674,24 @@ mod tests {
         assert_eq!(
             seen,
             vec![
-                (
-                    "https://api.github.com/repos/a/b/releases/latest".to_owned(),
-                    true
-                ),
-                (
-                    "https://objects.githubusercontent.com/pkg.zip".to_owned(),
-                    false
-                ),
+                ("api.github.com/repos/a/b/releases/latest".to_owned(), true),
+                ("objects.githubusercontent.com/pkg.zip".to_owned(), false),
             ]
         );
 
+        let downgrade =
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
+                Ok(HttpResponse {
+                    status: 302,
+                    location: Some("http://a/b".to_owned()),
+                    body: Vec::new(),
+                })
+            })
+            .unwrap_err();
+        assert!(downgrade.contains("not HTTPS"), "{downgrade}");
+
         let missing_loc =
-            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
                 Ok(HttpResponse {
                     status: 301,
                     location: None,
@@ -613,24 +701,26 @@ mod tests {
             .unwrap_err();
         assert!(missing_loc.contains("Location"));
 
-        let too_many = follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
-            Ok(HttpResponse {
-                status: 302,
-                location: Some("https://a/next".to_owned()),
-                body: Vec::new(),
+        let too_many =
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
+                Ok(HttpResponse {
+                    status: 302,
+                    location: Some("https://a/next".to_owned()),
+                    body: Vec::new(),
+                })
             })
-        })
-        .unwrap_err();
+            .unwrap_err();
         assert!(too_many.contains("redirects"));
 
-        let http_err = follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
-            Ok(HttpResponse {
-                status: 404,
-                location: None,
-                body: Vec::new(),
+        let http_err =
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
+                Ok(HttpResponse {
+                    status: 404,
+                    location: None,
+                    body: Vec::new(),
+                })
             })
-        })
-        .unwrap_err();
+            .unwrap_err();
         assert_eq!(http_err, "HTTP 404");
     }
 

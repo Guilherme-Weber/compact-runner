@@ -10,13 +10,17 @@ use crate::i18n::{tr, trf};
 
 #[cfg(windows)]
 use windows::{
+    Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation},
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HGLOBAL},
+        Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, LPARAM},
         Globalization::GetUserDefaultUILanguage,
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
-            Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler},
+            Console::{
+                CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, GetConsoleWindow,
+                SetConsoleCtrlHandler,
+            },
             DataExchange::{
                 CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
             },
@@ -29,12 +33,17 @@ use windows::{
             Memory::{GlobalLock, GlobalUnlock},
             SystemInformation::GetSystemDirectoryW,
             Threading::{
-                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SET_QUOTA,
-                PROCESS_TERMINATE,
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+                QueryFullProcessImageNameW,
             },
         },
+        UI::WindowsAndMessaging::{
+            DeleteMenu, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
+            IsWindowVisible, MF_BYCOMMAND,
+        },
     },
-    core::{BOOL, HSTRING},
+    core::{BOOL, HSTRING, PWSTR},
 };
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -270,6 +279,132 @@ pub fn is_elevated() -> bool {
     false
 }
 
+/// Class name of a window, or an empty string.
+#[cfg(windows)]
+fn window_class(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    // SAFETY: local buffer passed with its length; a stale handle returns 0.
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..len.min(buf.len())])
+}
+
+/// `true` when the console is a `conhost` window. Windows Terminal and other pseudoconsole hosts
+/// give a hidden window, on some Windows versions with the same class.
+#[cfg(windows)]
+pub fn is_classic_console() -> bool {
+    // SAFETY: no preconditions; a null window means no console, and `IsWindowVisible` takes any
+    // handle.
+    let (hwnd, visible) = unsafe {
+        let hwnd = GetConsoleWindow();
+        (hwnd, IsWindowVisible(hwnd).as_bool())
+    };
+    visible && window_class(hwnd) == "ConsoleWindowClass"
+}
+
+#[cfg(not(windows))]
+pub fn is_classic_console() -> bool {
+    false
+}
+
+/// Parent of this process.
+#[cfg(windows)]
+fn parent_pid() -> Option<u32> {
+    /// `PROCESS_BASIC_INFORMATION` (x64), with the parent PID under its real name.
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicInfo {
+        exit_status: isize,
+        peb: usize,
+        affinity: usize,
+        priority: isize,
+        pid: usize,
+        parent_pid: usize,
+    }
+    let mut info = BasicInfo::default();
+    let mut written = 0u32;
+    // SAFETY: pseudo-handle of this process; `info` has the documented layout and its size is given.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            GetCurrentProcess(),
+            ProcessBasicInformation,
+            (&raw mut info).cast(),
+            std::mem::size_of::<BasicInfo>() as u32,
+            &raw mut written,
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    u32::try_from(info.parent_pid).ok().filter(|&pid| pid != 0)
+}
+
+/// Executable path of a process.
+#[cfg(windows)]
+fn process_image(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: minimal rights; the handle is closed once; `buf` is writable for `len` units.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let queried = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &raw mut len,
+        );
+        let _ = CloseHandle(process);
+        queried.ok()?;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(
+        buf.get(..len as usize)?,
+    )))
+}
+
+/// When this process was started by the Windows Terminal at `terminal_exe`, removes the
+/// `Settings` item from its window's system menu and returns `true`. Any other host is left alone.
+#[cfg(windows)]
+pub fn harden_host_window(terminal_exe: &Path) -> bool {
+    /// Command ID Windows Terminal 1.25 gives the item.
+    const SC_WT_SETTINGS: u32 = 0x1000;
+
+    unsafe extern "system" fn harden(hwnd: HWND, host: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` comes from `EnumWindows`; `pid` is a local.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+        if pid as isize == host.0 && window_class(hwnd) == "CASCADIA_HOSTING_WINDOW_CLASS" {
+            // SAFETY: a window without that menu or item only makes the call fail.
+            unsafe {
+                let menu = GetSystemMenu(hwnd, false);
+                if !menu.is_invalid() {
+                    let _ = DeleteMenu(menu, SC_WT_SETTINGS, MF_BYCOMMAND);
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    let same_file = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let Some(host) = parent_pid() else {
+        return false;
+    };
+    if !process_image(host).is_some_and(|image| same_file(&image, terminal_exe)) {
+        return false;
+    }
+    // SAFETY: the callback only reads the PID it is given.
+    let _ = unsafe { EnumWindows(Some(harden), LPARAM(host as isize)) };
+    true
+}
+
+#[cfg(not(windows))]
+pub fn harden_host_window(_terminal_exe: &Path) -> bool {
+    false
+}
+
 /// Validates elevation requirements before starting compression.
 pub fn ensure_elevated(allow_non_admin: bool, dry_run: bool) -> Result<bool> {
     let elevated = is_elevated();
@@ -366,7 +501,13 @@ impl ChildJobObject {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::system_program_path;
+    use super::{parent_pid, process_image, system_program_path};
+
+    #[test]
+    fn parent_process_has_an_image_path() {
+        let image = process_image(parent_pid().unwrap()).unwrap();
+        assert!(image.is_absolute(), "{}", image.display());
+    }
 
     #[test]
     fn system_program_path_is_absolute_and_inside_system32() {

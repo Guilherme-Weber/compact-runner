@@ -4,13 +4,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 
 use anyhow::{Result, bail};
-use tokio_util::sync::CancellationToken;
 
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
@@ -1223,58 +1221,8 @@ fn collect_level(
     }
 }
 
-/// Iteratively counts `root` plus all non-reparse subdirectories below it (matching `compact /S`).
-///
-/// Runs without recursion (stack-safe on deep trees), checks `cancel` frequently, and invokes
-/// `on_progress` periodically so the UI can show live totals while scanning huge trees.
-pub fn count_subdirectories_incremental(
-    root: &Path,
-    cancel: &CancellationToken,
-    mut on_progress: impl FnMut(u64),
-) -> u64 {
-    if !root.is_dir() {
-        return 0;
-    }
-
-    let mut stack = vec![root.to_path_buf()];
-    let mut count: u64 = 1; // `compact /S` counts the root folder itself as directory #1
-    let mut last_emit = Instant::now();
-    let emit_every = Duration::from_millis(100);
-    let mut checks: u32 = 0;
-
-    while let Some(dir) = stack.pop() {
-        checks = checks.wrapping_add(1);
-        if checks.is_multiple_of(32) && cancel.is_cancelled() {
-            return count;
-        }
-
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if is_reparse_point(&meta) || !meta.is_dir() {
-                continue;
-            }
-            count = count.saturating_add(1);
-            stack.push(path);
-        }
-
-        if last_emit.elapsed() >= emit_every {
-            last_emit = Instant::now();
-            on_progress(count);
-        }
-    }
-
-    count
-}
-
 #[cfg(windows)]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+pub fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
 }
 
@@ -1848,21 +1796,5 @@ mod tests {
             plans[0].tasks[0].mode,
             CompactMode::StandardExe(Algorithm::Lzx)
         );
-    }
-
-    #[test]
-    fn count_subdirectories_counts_root_and_nested_children() {
-        let base = std::env::temp_dir().join(format!("compact_count_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("a").join("b")).unwrap();
-        fs::create_dir_all(base.join("c")).unwrap();
-        fs::write(base.join("file.txt"), b"hello").unwrap();
-
-        let cancel = CancellationToken::new();
-        let total = count_subdirectories_incremental(&base, &cancel, |_| {});
-        let _ = fs::remove_dir_all(&base);
-
-        // base + a + a/b + c = 4 directories (file.txt ignored)
-        assert_eq!(total, 4);
     }
 }

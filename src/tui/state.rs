@@ -8,9 +8,10 @@ use crate::i18n::{tr, trf};
 use crate::report::{
     DriveReport, FinalReport, FolderStatus, format_bytes, format_duration, printable,
 };
-use crate::runner::{CompactLogKind, CompactLogLine, RunnerEvent};
+use crate::runner::{CompactLogKind, CompactLogLine, FolderMetrics, RunnerEvent};
 
-use super::session::{hit_test, spinner_char};
+use super::session::hit_test;
+use super::widgets::spinner_char;
 
 /// Bounded per-drive log buffer so long runs on Windows/Games never exhaust memory.
 pub const MAX_LOGS_PER_DRIVE: usize = 1_000;
@@ -31,6 +32,29 @@ impl DriveRunStatus {
     }
 }
 
+/// The running folder of a drive.
+#[derive(Debug, Clone, Default)]
+pub struct ActiveFolder {
+    pub name: String,
+    /// Shown in the box title when it differs from the drive's.
+    pub algorithm: String,
+    pub metrics: FolderMetrics,
+    /// Subfolders to visit, or files to send with the file cache.
+    pub items_total: u64,
+    /// `items_total` is still growing.
+    pub counting: bool,
+}
+
+impl ActiveFolder {
+    fn fraction(&self) -> f64 {
+        if self.items_total == 0 {
+            return 0.0;
+        }
+        let visited = self.metrics.items_visited.min(self.items_total);
+        (visited as f64 / self.items_total as f64).clamp(0.0, 0.999)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DriveUiState {
     pub label: String,
@@ -39,22 +63,12 @@ pub struct DriveUiState {
     pub folders_total: usize,
     pub folders_done: usize,
     pub folders_failed: usize,
-    pub current_folder: Option<String>,
-    /// Algorithm of the running folder; shown in the box title when it differs from the drive's.
-    pub current_folder_algorithm: Option<String>,
-    pub current_subdir: String,
-    pub last_file: String,
+    /// The folder `compact.exe` is working on.
+    pub active_folder: Option<ActiveFolder>,
     // Committed totals from finished folders
     pub committed_files: u64,
     pub committed_saved_bytes: u64,
     pub committed_errors: u64,
-    // Live in-flight metrics for the currently running folder
-    pub live_dirs_visited: u64,
-    pub live_dirs_total: u64,
-    pub live_dirs_counting: bool,
-    pub live_files: u64,
-    pub live_saved_bytes: u64,
-    pub live_errors: u64,
     // Per-drive live compact.exe log ring buffer & scroll state
     pub logs: VecDeque<CompactLogLine>,
     /// Number of lines scrolled up from the newest line (`0` when pinned to bottom).
@@ -100,19 +114,10 @@ impl DriveUiState {
             folders_total: plan.tasks.len(),
             folders_done: 0,
             folders_failed: 0,
-            current_folder: None,
-            current_folder_algorithm: None,
-            current_subdir: String::new(),
-            last_file: String::new(),
+            active_folder: None,
             committed_files: 0,
             committed_saved_bytes: 0,
             committed_errors: 0,
-            live_dirs_visited: 0,
-            live_dirs_total: 0,
-            live_dirs_counting: false,
-            live_files: 0,
-            live_saved_bytes: 0,
-            live_errors: 0,
             logs,
             scroll_from_bottom: 0,
             follow: true,
@@ -171,51 +176,39 @@ impl DriveUiState {
         self.unseen_lines = 0;
     }
 
-    pub const fn total_files(&self) -> u64 {
-        self.committed_files.saturating_add(self.live_files)
+    fn live(&self) -> FolderMetrics {
+        self.active_folder
+            .as_ref()
+            .map_or_else(FolderMetrics::default, |folder| folder.metrics)
     }
 
-    pub const fn total_saved_bytes(&self) -> u64 {
+    pub fn total_files(&self) -> u64 {
+        self.committed_files.saturating_add(self.live().files)
+    }
+
+    pub fn total_saved_bytes(&self) -> u64 {
         self.committed_saved_bytes
-            .saturating_add(self.live_saved_bytes)
+            .saturating_add(self.live().saved_bytes)
     }
 
-    pub const fn total_errors(&self) -> u64 {
-        self.committed_errors.saturating_add(self.live_errors)
-    }
-
-    pub fn current_folder_fraction(&self) -> f64 {
-        if self.current_folder.is_some() && self.live_dirs_total > 0 {
-            let visited = self.live_dirs_visited.min(self.live_dirs_total);
-            (visited as f64 / self.live_dirs_total as f64).clamp(0.0, 0.999)
-        } else {
-            0.0
-        }
+    pub fn total_errors(&self) -> u64 {
+        self.committed_errors.saturating_add(self.live().errors)
     }
 
     /// Formats live subdirectory progress for the active folder (e.g. `42/1280 · 1238 left`).
     pub fn subdir_progress_label(&self) -> Option<String> {
-        self.current_folder.as_ref()?;
-        if self.live_dirs_total == 0 {
-            return self
-                .live_dirs_counting
+        let folder = self.active_folder.as_ref()?;
+        let (visited, total) = (folder.metrics.items_visited, folder.items_total);
+        if total == 0 {
+            return folder
+                .counting
                 .then(|| tr("counting subfolders...").to_owned());
         }
-        if self.live_dirs_counting {
-            return Some(trf!(
-                "{0}/{1}+ counting...",
-                self.live_dirs_visited,
-                self.live_dirs_total
-            ));
+        if folder.counting {
+            return Some(trf!("{0}/{1}+ counting...", visited, total));
         }
-        let visited = self.live_dirs_visited.min(self.live_dirs_total);
-        let remaining = self.live_dirs_total.saturating_sub(visited);
-        Some(trf!(
-            "{0}/{1} · {2} left",
-            visited,
-            self.live_dirs_total,
-            remaining
-        ))
+        let visited = visited.min(total);
+        Some(trf!("{0}/{1} · {2} left", visited, total, total - visited))
     }
 
     pub fn progress_ratio(&self) -> f64 {
@@ -225,7 +218,11 @@ impl DriveUiState {
         if self.folders_total == 0 {
             0.0
         } else {
-            ((self.folders_done as f64 + self.current_folder_fraction())
+            ((self.folders_done as f64
+                + self
+                    .active_folder
+                    .as_ref()
+                    .map_or(0.0, ActiveFolder::fraction))
                 / self.folders_total as f64)
                 .clamp(0.0, 1.0)
         }
@@ -312,6 +309,20 @@ impl AppState {
 
     pub fn total_folders_planned(&self) -> usize {
         self.drives.iter().map(|d| d.folders_total).sum()
+    }
+
+    /// Progress of the whole run (0..=1), each folder counting the same.
+    pub fn overall_ratio(&self) -> f64 {
+        let total = self.total_folders_planned();
+        if total == 0 {
+            return 0.0;
+        }
+        let done: f64 = self
+            .drives
+            .iter()
+            .map(|d| d.progress_ratio() * d.folders_total as f64)
+            .sum();
+        (done / total as f64).clamp(0.0, 1.0)
     }
 
     pub fn active_drive_count(&self) -> usize {
@@ -469,21 +480,17 @@ impl AppState {
             RunnerEvent::FolderStarted {
                 drive_idx,
                 folder_name,
-                path,
                 command,
                 algorithm,
+                ..
             } => {
                 if let Some(d) = self.drives.get_mut(drive_idx) {
-                    d.current_folder = Some(printable(&folder_name).into_owned());
-                    d.current_folder_algorithm = Some(algorithm);
-                    d.current_subdir = printable(&path).into_owned();
-                    d.last_file.clear();
-                    d.live_dirs_visited = 0;
-                    d.live_dirs_total = 0;
-                    d.live_dirs_counting = true;
-                    d.live_files = 0;
-                    d.live_saved_bytes = 0;
-                    d.live_errors = 0;
+                    d.active_folder = Some(ActiveFolder {
+                        name: printable(&folder_name).into_owned(),
+                        algorithm,
+                        counting: true,
+                        ..ActiveFolder::default()
+                    });
                     d.push_log(CompactLogLine {
                         text: format!("> {}", printable(&command)),
                         kind: CompactLogKind::DirHeader,
@@ -496,36 +503,32 @@ impl AppState {
                 counting_done,
             } => {
                 if let Some(d) = self.drives.get_mut(drive_idx)
-                    && d.current_folder.is_some()
+                    && let Some(folder) = &mut d.active_folder
                 {
-                    d.live_dirs_total = dirs_total;
-                    d.live_dirs_counting = !counting_done;
+                    folder.items_total = dirs_total;
+                    folder.counting = !counting_done;
                 }
             }
             RunnerEvent::FolderProgress {
                 drive_idx,
-                current_subdir,
-                last_file,
-                live_dirs_visited,
-                live_files,
-                live_saved_bytes,
-                live_errors,
+                metrics,
                 log_lines,
             } => {
                 if let Some(d) = self.drives.get_mut(drive_idx) {
-                    if !current_subdir.is_empty() {
-                        d.current_subdir = printable(&current_subdir).into_owned();
+                    if let Some(folder) = &mut d.active_folder {
+                        folder.metrics = metrics;
                     }
-                    if !last_file.is_empty() {
-                        d.last_file = printable(&last_file).into_owned();
-                    }
-                    d.live_dirs_visited = live_dirs_visited;
-                    d.live_files = live_files;
-                    d.live_saved_bytes = live_saved_bytes;
-                    d.live_errors = live_errors;
                     for line in log_lines {
                         d.push_log(line);
                     }
+                }
+            }
+            RunnerEvent::Info { drive_idx, text } => {
+                if let Some(d) = self.drives.get_mut(drive_idx) {
+                    d.push_log(CompactLogLine {
+                        text,
+                        kind: CompactLogKind::Info,
+                    });
                 }
             }
             RunnerEvent::Warning { drive_idx, message } => {
@@ -546,15 +549,7 @@ impl AppState {
                     d.committed_saved_bytes =
                         d.committed_saved_bytes.saturating_add(report.saved_bytes);
                     d.committed_errors = d.committed_errors.saturating_add(report.error_count);
-                    d.live_dirs_visited = 0;
-                    d.live_dirs_total = 0;
-                    d.live_dirs_counting = false;
-                    d.live_files = 0;
-                    d.live_saved_bytes = 0;
-                    d.live_errors = 0;
-                    d.current_folder = None;
-                    d.current_folder_algorithm = None;
-                    d.last_file.clear();
+                    d.active_folder = None;
 
                     let (kind, text) = match &report.status {
                         FolderStatus::Completed => (
@@ -597,15 +592,7 @@ impl AppState {
                     } else {
                         DriveRunStatus::Completed
                     };
-                    d.current_folder = None;
-                    d.current_subdir.clear();
-                    d.last_file.clear();
-                    d.live_dirs_visited = 0;
-                    d.live_dirs_total = 0;
-                    d.live_dirs_counting = false;
-                    d.live_files = 0;
-                    d.live_saved_bytes = 0;
-                    d.live_errors = 0;
+                    d.active_folder = None;
                     if report.available {
                         d.push_log(CompactLogLine {
                             text: trf!(
@@ -633,7 +620,7 @@ impl AppState {
         self.zoomed = false;
     }
 
-    pub const fn spinner_char(&self) -> &'static str {
+    pub fn spinner_char(&self) -> &'static str {
         spinner_char(self.spinner_tick)
     }
 }
@@ -751,12 +738,12 @@ mod tests {
         });
         app.apply_event(RunnerEvent::FolderProgress {
             drive_idx: 0,
-            current_subdir: r"C:\Windows\System32\".to_owned(),
-            last_file: "a.dll".to_owned(),
-            live_dirs_visited: 40,
-            live_files: 10,
-            live_saved_bytes: 1024,
-            live_errors: 0,
+            metrics: FolderMetrics {
+                items_visited: 40,
+                files: 10,
+                saved_bytes: 1024,
+                errors: 0,
+            },
             log_lines: VecDeque::new(),
         });
         assert_eq!(

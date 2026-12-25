@@ -1,22 +1,28 @@
 //! Single lifecycle of the terminal session (Ratatui + panic hook + event reader + theme)
 //! and primitives shared by the start menu and the run screen.
 
-use std::io::IsTerminal;
+use std::cell::RefCell;
+use std::io::{IsTerminal, Write};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
 use futures::StreamExt;
 use ratatui::{
-    DefaultTerminal, Frame,
+    Frame, Terminal,
+    backend::CrosstermBackend,
     crossterm::{
         event::{
             DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
             Event, EventStream, KeyCode,
         },
-        execute,
-        terminal::SetTitle,
+        execute, queue,
+        terminal::{
+            BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, SetTitle,
+            enable_raw_mode,
+        },
     },
-    layout::Rect,
+    layout::{Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
@@ -26,7 +32,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::theme::{self, Theme};
+use super::widgets;
 use crate::i18n::{tr, trf};
+use crate::platform::is_classic_console;
+use crate::terminal::TaskbarProgress;
 
 /// Minimum terminal size supported by every TUI screen.
 pub(super) const MIN_WIDTH: u16 = 50;
@@ -40,7 +49,7 @@ struct PanicHookGuard(Option<PanicHook>);
 impl Drop for PanicHookGuard {
     #[expect(
         clippy::disallowed_methods,
-        reason = "devolve o panic hook original ao sair da TerminalSession"
+        reason = "gives the original panic hook back when TerminalSession ends"
     )]
     fn drop(&mut self) {
         if let Some(orig) = self.0.take() {
@@ -49,9 +58,41 @@ impl Drop for PanicHookGuard {
     }
 }
 
+/// Bytes of the frame being built, written to the console in one call by [`emit`].
+type FrameBuf = Rc<RefCell<Vec<u8>>>;
+
+/// `ratatui`'s writer. `Stdout` is a 1 KiB line writer, so one frame took dozens of console
+/// writes, each parsed and maybe painted on its own; here `flush` does nothing and the whole
+/// frame goes out at once.
+struct FrameWriter(FrameBuf);
+
+impl Write for FrameWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn emit(frame: &FrameBuf) -> std::io::Result<()> {
+    let mut bytes = frame.borrow_mut();
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let mut out = std::io::stdout().lock();
+    let written = out.write_all(&bytes).and_then(|()| out.flush());
+    bytes.clear();
+    written
+}
+
 /// RAII terminal session shared by the start menu and the run screen.
 pub struct TerminalSession {
-    terminal: DefaultTerminal,
+    terminal: Terminal<CrosstermBackend<FrameWriter>>,
+    frame: FrameBuf,
+    progress: TaskbarProgress,
     theme: Theme,
     mouse_enabled: bool,
     bracketed_paste: bool,
@@ -74,27 +115,41 @@ impl TerminalSession {
             let _ = execute!(std::io::stdout(), SetTitle("compact-runner"));
         }
 
-        // Keeps the original hook and limits ratatui's hook to the UI thread.
-        let orig_hook: PanicHook = Arc::from(std::panic::take_hook());
-        let orig_for_ratatui = Arc::clone(&orig_hook);
-        std::panic::set_hook(Box::new(move |info| orig_for_ratatui(info)));
-        let hook_guard = PanicHookGuard(Some(orig_hook));
+        widgets::set_braille(!is_classic_console());
 
-        let terminal = ratatui::try_init()?;
-        let ratatui_hook = std::panic::take_hook();
+        // A panic on the UI thread leaves the alternate screen before the message is printed;
+        // on any other thread the session goes on and the message would only corrupt the screen.
+        let orig_hook: PanicHook = Arc::from(std::panic::take_hook());
+        let hook_guard = PanicHookGuard(Some(Arc::clone(&orig_hook)));
         let ui_thread = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
             if std::thread::current().id() == ui_thread {
+                clear_taskbar_progress();
                 write_terminal_modes(false, false);
-                ratatui_hook(info);
+                ratatui::restore();
+                orig_hook(info);
             }
         }));
+
+        let frame = FrameBuf::default();
+        let opened = enable_raw_mode()
+            .and_then(|()| execute!(std::io::stdout(), EnterAlternateScreen))
+            .and_then(|()| Terminal::new(CrosstermBackend::new(FrameWriter(Rc::clone(&frame)))));
+        let terminal = match opened {
+            Ok(terminal) => terminal,
+            Err(err) => {
+                ratatui::restore();
+                return Err(err.into());
+            }
+        };
 
         let input_stop = CancellationToken::new();
         let (input_rx, input_handle) = spawn_input_reader(input_stop.clone());
 
         Ok(Self {
             terminal,
+            frame,
+            progress: TaskbarProgress::Hidden,
             theme,
             mouse_enabled: false,
             bracketed_paste: false,
@@ -127,7 +182,33 @@ impl TerminalSession {
 
     pub fn draw(&mut self, f: impl FnOnce(&mut Frame<'_>, Theme)) -> std::io::Result<()> {
         let t = self.theme;
-        self.terminal.draw(|frame| f(frame, t)).map(|_| ())
+        // Synchronized update (DEC 2026): the terminal paints the frame whole or not at all.
+        // Consoles without it ignore the markers.
+        queue!(FrameWriter(Rc::clone(&self.frame)), BeginSynchronizedUpdate)?;
+        self.terminal.draw(|frame| f(frame, t))?;
+        queue!(FrameWriter(Rc::clone(&self.frame)), EndSynchronizedUpdate)?;
+        emit(&self.frame)
+    }
+
+    /// One centered line on an otherwise empty screen, for a short wait.
+    pub fn show_notice(&mut self, text: &str) -> std::io::Result<()> {
+        self.draw(|frame, t| {
+            let [middle] = Layout::vertical([Constraint::Length(1)])
+                .flex(Flex::Center)
+                .areas(frame.area());
+            let line = Line::from(Span::styled(text, Style::new().fg(t.accent)));
+            frame.render_widget(Paragraph::new(line).centered(), middle);
+        })
+    }
+
+    /// Progress on the taskbar button; goes out with the next frame.
+    pub fn set_progress(&mut self, progress: TaskbarProgress) {
+        if self.progress != progress {
+            self.progress = progress;
+            self.frame
+                .borrow_mut()
+                .extend_from_slice(progress.sequence().as_bytes());
+        }
     }
 
     pub async fn next_event(&mut self) -> Option<Event> {
@@ -153,6 +234,9 @@ impl TerminalSession {
         }
         self.closed = true;
         self.input_stop.cancel();
+        // A frame cut short by an error or a panic never reaches the screen.
+        self.frame.borrow_mut().clear();
+        clear_taskbar_progress();
         write_terminal_modes(false, false);
         self.mouse_enabled = false;
         self.bracketed_paste = false;
@@ -164,6 +248,12 @@ impl Drop for TerminalSession {
     fn drop(&mut self) {
         self.restore_terminal();
     }
+}
+
+fn clear_taskbar_progress() {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(TaskbarProgress::Hidden.sequence().as_bytes());
+    let _ = out.flush();
 }
 
 fn write_mouse_mode(on: bool) {
@@ -215,11 +305,6 @@ pub(super) const fn lower_code(code: KeyCode) -> KeyCode {
         KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
         other => other,
     }
-}
-
-pub(super) const fn spinner_char(tick: usize) -> &'static str {
-    const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    FRAMES[tick % FRAMES.len()]
 }
 
 pub(super) fn hit_test(rects: &[(usize, Rect)], col: u16, row: u16) -> Option<usize> {

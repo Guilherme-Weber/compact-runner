@@ -47,6 +47,7 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
+    "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Networking_WinHttp",
@@ -59,6 +60,7 @@ windows = { version = "0.101", features = [
     "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 # Lint policy (cargo clippy --all-targets --locked -- -D warnings).

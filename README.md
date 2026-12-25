@@ -48,16 +48,16 @@
 
 - **Child processes are contained:** every `compact.exe` joins a Windows Job Object with kill-on-close, so cancelling (`q`, `Ctrl+C`, closing the console) or a crash stops them. If a running child cannot join the job, the TUI and `--no-tui` output show a warning.
 - **Hardened elevated process:** UAC `requireAdministrator` manifest, `SetDefaultDllDirectories(SYSTEM32)`, `/DEPENDENTLOADFLAG:0x800`, static CRT, `--remap-path-prefix` (no local paths in the binary), and `compact.exe` started by its absolute `System32` path. `unsafe` code is denied by the compiler outside the two Win32 adapter modules.
-- **Verified updates:** the auto-updater downloads over HTTPS (WinHTTP, native TLS), checks the SHA-256 digest published by GitHub and the PE header, replaces only `compact-runner.exe` (never your `compact-runner.toml`), and rolls back on error.
-- **Tested:** 133 tests (21 of them property tests with `proptest`), 7 `cargo-fuzz` targets for every parser of external data (fuzzed weekly in CI), daily `cargo audit` that also fails on yanked or unmaintained crates, and a regression script that compares each change with the last release.
-- **Size:** one portable `compact-runner.exe` of 4.96 MB (v0.3.0), no runtime dependencies.
+- **Verified updates:** the auto-updater downloads over HTTPS (WinHTTP, native TLS), checks the SHA-256 digest published by GitHub and the PE header, replaces only `compact-runner.exe` and the files in `terminal\` (never your `compact-runner.toml`), and rolls back on error.
+- **Tested:** 152 tests (21 of them property tests with `proptest`), 7 `cargo-fuzz` targets for every parser of external data (fuzzed weekly in CI), daily `cargo audit` that also fails on yanked or unmaintained crates, and a regression script that compares each change with the last release.
+- **Size:** a portable `compact-runner.exe` of about 5 MB plus an optional 28 MB `terminal\` folder, no runtime dependencies.
 
 Details in [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md).
 
 ## Installation
 
 1. Download `compact-runner-<version>-win64.zip` from the [latest release](https://github.com/Guilherme-Weber/compact-runner/releases/latest).
-2. Extract it to a folder you keep (for example `C:\Tools\compact-runner`). The ZIP contains `compact-runner.exe`, the default `compact-runner.toml`, and the license, the READMEs and changelogs (English and Brazilian Portuguese), and the security policy.
+2. Extract it to a folder you keep (for example `C:\Tools\compact-runner`). The ZIP contains `compact-runner.exe`, the default `compact-runner.toml`, `terminal\` (a trimmed Windows Terminal, used when you double-click the `.exe`), and the license, the READMEs and changelogs (English and Brazilian Portuguese), and the security policy.
 3. Review `compact-runner.toml`, then run `compact-runner.exe`. Windows asks for administrator rights.
 
 > [!NOTE]

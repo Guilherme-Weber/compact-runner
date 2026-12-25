@@ -218,7 +218,6 @@ pub struct BatchTotals {
 #[derive(Debug, Default, Clone)]
 pub struct FolderParseAccumulator {
     pub current_subdir: String,
-    pub last_file: String,
     pub live_dirs_visited: u64,
     pub live_files_compressed: u64,
     pub live_original_bytes: u64,
@@ -241,22 +240,19 @@ impl FolderParseAccumulator {
                 self.live_dirs_visited = self.live_dirs_visited.saturating_add(1);
             }
             ParsedLine::FileCompressed {
-                name,
                 original_bytes,
                 compressed_bytes,
+                ..
             } => {
-                self.last_file.clone_from(name);
                 self.live_files_compressed = self.live_files_compressed.saturating_add(1);
                 self.live_original_bytes = self.live_original_bytes.saturating_add(*original_bytes);
                 self.live_compressed_bytes =
                     self.live_compressed_bytes.saturating_add(*compressed_bytes);
             }
-            ParsedLine::FileUncompressed(name) => {
-                self.last_file.clone_from(name);
+            ParsedLine::FileUncompressed(_) => {
                 self.live_files_compressed = self.live_files_compressed.saturating_add(1);
             }
-            ParsedLine::FileError(name) => {
-                self.last_file = format!("[ERR] {name}");
+            ParsedLine::FileError(_) => {
                 self.error_count = self.error_count.saturating_add(1);
             }
             ParsedLine::SummaryFiles { files, directories } => {
@@ -480,7 +476,6 @@ b.txt [OK]
         assert_eq!(acc.live_dirs_visited, 2);
         assert_eq!(acc.effective_files(), 2);
         assert_eq!(acc.effective_directories(), 2);
-        assert_eq!(acc.last_file, "b.txt");
     }
 
     #[test]

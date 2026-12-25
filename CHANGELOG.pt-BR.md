@@ -8,6 +8,31 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Terminal portátil:** o ZIP agora traz um Windows Terminal enxuto e travado em `terminal\`. Com
+  dois cliques, o `compact-runner.exe` abre o menu inicial nele, e não no console clássico.
+  Execuções iniciadas com uma ação direta mantêm o console e o código de saída. **Vindo da 0.3.2 ou
+  anterior, extraia o ZIP uma vez:** o atualizador dessas versões troca só o `.exe`.
+- Progresso da execução inteira no botão da barra de tarefas.
+- Tema `light`, para terminais de fundo claro.
+
+### Alterado
+
+- **Visual novo:** barras de progresso em degradê que crescem com a janela, linha do menu
+  destacada, bordas mais discretas e linhas de log em que o nome do arquivo se destaca dos números.
+- **Cache de arquivos:** o caminho de cada pasta é gravado uma vez só. Um cache de 3,6 milhões de
+  arquivos caiu de 632 MB para 221 MB, e conferir 40.000 arquivos sem mudança leva metade do tempo e
+  da memória. O cache existente é convertido uma vez, na primeira execução (17 s para esse).
+  Versões anteriores não leem o formato novo.
+- A tela é desenhada no máximo 30 vezes por segundo, cada quadro numa única escrita, e os eventos de
+  um disco são agrupados: uma pasta com muitos arquivos pequenos não redesenha mais a tela a cada um.
+- O log mostra o cabeçalho de uma pasta uma vez, e não uma vez por arquivo.
+
+### Corrigido
+
+- A mensagem depois de salvar um relatório e o estado `on`/`off` do mouse não eram traduzidos.
+
 ## [0.3.2] - 2026-12-20
 
 ### Corrigido
@@ -19,7 +44,7 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Uma pasta com falha mostrava `compact.exe returned code Some(1)`; agora mostra `code 1`.
 - A caixa de log de uma unidade mostrava só o algoritmo da unidade, então uma pasta compactada em
   `LZX` por uma regra `[[folders]]` parecia `XPRESS4K` no `C:`. O título agora acrescenta o
-  algoritmo da pasta quando ele é diferente (`C: XPRESS4K [RUN] · Modding · LZX`).
+  algoritmo da pasta quando ele é diferente (`C: XPRESS4K [RUN] · Games · LZX`).
 
 ## [0.3.1] - 2026-12-20
 

@@ -1,20 +1,19 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{
-        Block, BorderType, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap,
-    },
+    widgets::{Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap},
 };
 
 use crate::i18n::{tr, trf};
 use crate::report::{format_bytes, format_duration, format_signed_bytes};
-use crate::runner::CompactLogKind;
+use crate::runner::{CompactLogKind, CompactLogLine};
 
 use super::session::{MIN_HEIGHT, MIN_WIDTH, admin_badge, render_too_small};
-use super::state::{ActiveView, AppState, DriveRunStatus, DriveUiState};
+use super::state::{ActiveFolder, ActiveView, AppState, DriveRunStatus, DriveUiState};
 use super::theme::Theme;
+use super::widgets::{bold, key_hints, meter, panel, selected};
 
 /// Narrow breakpoint below which multi-drive boxes collapse to a single tabbed pane.
 const NARROW_WIDTH: u16 = 80;
@@ -65,13 +64,7 @@ fn status_panel_height(state: &AppState, total_height: u16) -> u16 {
 
 fn render_drive_log_boxes(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, t: Theme) {
     if state.drives.is_empty() {
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(t.border))
-            .title(Span::styled(
-                " compact-runner ",
-                Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-            ));
+        let block = panel(t, false).title(Span::styled(" compact-runner ", bold(t.title)));
         frame.render_widget(
             Paragraph::new(tr("No drive configured.")).block(block),
             area,
@@ -154,9 +147,7 @@ fn render_pane_tab_strip(
         let d = &state.drives[idx];
         let label = format!(" [{}] {} {} ", idx + 1, d.label, status_short_tag(d.status));
         let style = if idx == focused {
-            Style::new()
-                .fg(t.accent)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            selected(t)
         } else {
             Style::new().fg(t.label)
         };
@@ -164,21 +155,18 @@ fn render_pane_tab_strip(
         spans.push(Span::raw(" "));
     }
     if state.zoomed {
-        spans.push(Span::styled(
-            " [ZOOM] ",
-            Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
-        ));
+        spans.push(Span::styled(" [ZOOM] ", bold(t.warn)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// ` · Modding`, or ` · Modding · LZX` when a `[[folders]]` rule gives the folder another
+/// ` · Games`, or ` · Games · LZX` when a `[[folders]]` rule gives the folder another
 /// algorithm than the drive's (the drive's algorithm is already in the title).
 fn folder_title_part(drive: &DriveUiState) -> String {
-    match (&drive.current_folder, &drive.current_folder_algorithm) {
-        (Some(name), Some(alg)) if *alg != drive.algorithm => format!(" · {name} · {alg}"),
-        (Some(name), _) => format!(" · {name}"),
-        (None, _) => String::new(),
+    match &drive.active_folder {
+        Some(f) if f.algorithm != drive.algorithm => format!(" · {} · {}", f.name, f.algorithm),
+        Some(f) => format!(" · {}", f.name),
+        None => String::new(),
     }
 }
 
@@ -191,26 +179,28 @@ fn render_single_drive_log_box(
     spinner: &str,
     t: Theme,
 ) {
-    let status_tag = match drive.status {
-        DriveRunStatus::Pending => "WAIT".to_owned(),
-        DriveRunStatus::Running => format!("{spinner} RUN"),
-        DriveRunStatus::Completed => "DONE".to_owned(),
-        DriveRunStatus::Unavailable => "OFF".to_owned(),
-        DriveRunStatus::Cancelled => "STOP".to_owned(),
+    let marker = if drive.status == DriveRunStatus::Running {
+        format!("{spinner} ")
+    } else {
+        String::new()
     };
-
-    let folder_part = folder_title_part(drive);
-
-    let title_left = format!(
-        " [{}] {} {} [{}]{} ({}/{}) ",
-        idx + 1,
-        drive.label,
-        drive.algorithm,
-        status_tag,
-        folder_part,
-        drive.folders_done,
-        drive.folders_total,
-    );
+    let title_left = Line::from(vec![
+        Span::styled(format!(" [{}] ", idx + 1), Style::new().fg(t.label)),
+        Span::styled(
+            drive.label.as_str(),
+            bold(if focused { t.accent } else { t.title }),
+        ),
+        Span::styled(format!(" {} ", drive.algorithm), Style::new().fg(t.label)),
+        Span::styled(
+            format!("{marker}{}", status_short_tag(drive.status)),
+            status_style(drive.status, t),
+        ),
+        Span::styled(folder_title_part(drive), bold(t.title)),
+        Span::styled(
+            format!(" ({}/{}) ", drive.folders_done, drive.folders_total),
+            Style::new().fg(t.label),
+        ),
+    ]);
 
     let title_right = if !drive.follow {
         if drive.unseen_lines > 0 {
@@ -226,27 +216,13 @@ fn render_single_drive_log_box(
         String::new()
     };
 
-    // Neutral rounded borders; thick border + accent on focus (survives NO_COLOR).
-    let (border_type, border_color) = if focused {
-        (BorderType::Thick, t.border_focus)
-    } else {
-        (BorderType::Rounded, t.border)
-    };
-
-    let title_color = if focused { t.accent } else { t.title };
-    let mut block = Block::bordered()
-        .border_type(border_type)
-        .border_style(Style::new().fg(border_color))
-        .title(Span::styled(
-            title_left,
-            Style::new().fg(title_color).add_modifier(Modifier::BOLD),
-        ));
+    let mut block = panel(t, focused).title(title_left);
 
     if !title_right.is_empty() {
         let right_style = if drive.follow {
             Style::new().fg(t.label)
         } else {
-            Style::new().fg(t.warn).add_modifier(Modifier::BOLD)
+            bold(t.warn)
         };
         block = block.title_top(Line::from(Span::styled(title_right, right_style)).right_aligned());
     }
@@ -263,39 +239,64 @@ fn render_single_drive_log_box(
         .iter()
         .skip(start)
         .take(end.saturating_sub(start))
-        .map(|entry| {
-            let style = match entry.kind {
-                CompactLogKind::DirHeader => Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-                CompactLogKind::FileOk => Style::new().fg(t.text),
-                CompactLogKind::FileErr => Style::new().fg(t.fail),
-                CompactLogKind::Summary => Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-                CompactLogKind::Info => Style::new().fg(t.label),
-            };
-            ListItem::new(Line::from(Span::styled(entry.text.as_str(), style)))
-        })
+        .map(|entry| ListItem::new(log_line(entry, t)))
         .collect();
 
     frame.render_widget(List::new(items).block(block), area);
 }
 
+/// One log line. In a result line (`a.txt 65002 : 8192 = 7,9 to 1 [OK]`) the name stands out from
+/// the numbers.
+fn log_line(entry: &CompactLogLine, t: Theme) -> Line<'_> {
+    let text = entry.text.as_str();
+    let label = Style::new().fg(t.label);
+    let style = match entry.kind {
+        CompactLogKind::FileOk => {
+            let Some((name, numbers)) = split_result_line(text) else {
+                return Line::from(Span::styled(text, Style::new().fg(t.text)));
+            };
+            return Line::from(vec![
+                Span::styled(name, Style::new().fg(t.text)),
+                Span::styled(numbers, label),
+                Span::styled("[OK]", Style::new().fg(t.ok)),
+            ]);
+        }
+        // The command of a folder, then the folders compact.exe goes through.
+        CompactLogKind::DirHeader if text.starts_with('>') => bold(t.accent),
+        CompactLogKind::DirHeader => Style::new().fg(t.accent),
+        CompactLogKind::FileErr => Style::new().fg(t.fail),
+        CompactLogKind::Summary => bold(t.ok),
+        CompactLogKind::Info => label,
+    };
+    Line::from(Span::styled(text, style))
+}
+
+/// `(name, sizes and ratio)` of a result line, without its `[OK]`.
+fn split_result_line(text: &str) -> Option<(&str, &str)> {
+    let line = text.strip_suffix("[OK]")?;
+    let (left, _) = line.rsplit_once(" : ")?;
+    let name_end = left.trim_end().rfind(char::is_whitespace)?;
+    Some(line.split_at(name_end))
+}
+
+fn status_style(status: DriveRunStatus, t: Theme) -> Style {
+    match status {
+        DriveRunStatus::Running => bold(t.accent),
+        DriveRunStatus::Completed => bold(t.ok),
+        DriveRunStatus::Cancelled => bold(t.warn),
+        DriveRunStatus::Pending | DriveRunStatus::Unavailable => Style::new().fg(t.label),
+    }
+}
+
 fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: Theme) {
     let run_badge = if state.all_done {
         if state.cancelling {
-            Span::styled(
-                tr(" CANCELLED "),
-                Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
-            )
+            Span::styled(tr(" CANCELLED "), bold(t.warn))
         } else {
-            Span::styled(
-                tr(" DONE "),
-                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-            )
+            Span::styled(tr(" DONE "), bold(t.ok))
         }
     } else if state.cancelling {
-        Span::styled(
-            tr(" CANCELLING... "),
-            Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
-        )
+        Span::styled(tr(" CANCELLING... "), bold(t.warn))
     } else {
         Span::styled(
             trf!(
@@ -303,17 +304,14 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, 
                 state.spinner_char(),
                 state.active_drive_count()
             ),
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+            bold(t.accent),
         )
     };
 
     let admin_span = admin_badge(state.elevated, t);
 
     let mut title_spans = vec![
-        Span::styled(
-            tr(" Run status "),
-            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(tr(" Run status "), bold(t.title)),
         Span::styled("│", Style::new().fg(t.border)),
         run_badge,
         Span::styled("│ ", Style::new().fg(t.border)),
@@ -321,21 +319,20 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, 
         Span::raw(" "),
     ];
     if let Some(notice) = &state.status_notice {
-        title_spans.push(Span::styled(
-            format!("│ {notice} "),
-            Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-        ));
+        title_spans.push(Span::styled(format!("│ {notice} "), bold(t.ok)));
     }
 
     let right_meta = trf!(
         " theme: {0} │ mouse: {1} ",
         t.name,
-        if state.mouse_enabled { "on" } else { "off" }
+        if state.mouse_enabled {
+            tr("on")
+        } else {
+            tr("off")
+        }
     );
 
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(t.border))
+    let block = panel(t, false)
         .title(Line::from(title_spans))
         .title_top(Line::from(Span::styled(right_meta, Style::new().fg(t.label))).right_aligned());
 
@@ -357,20 +354,17 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, 
                 state.total_folders_done(),
                 state.total_folders_planned()
             ),
-            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
+            bold(t.title),
         ),
         Span::styled(tr("  │  Saved: "), Style::new().fg(t.label)),
-        Span::styled(
-            format_bytes(state.total_saved_bytes()),
-            Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format_bytes(state.total_saved_bytes()), bold(t.ok)),
         Span::styled(tr("  │  Files: "), Style::new().fg(t.label)),
         Span::styled(state.total_files().to_string(), Style::new().fg(t.text)),
         Span::styled(tr("  │  Errors: "), Style::new().fg(t.label)),
         Span::styled(
             state.total_errors().to_string(),
             if state.total_errors() > 0 {
-                Style::new().fg(t.warn).add_modifier(Modifier::BOLD)
+                bold(t.warn)
             } else {
                 Style::new().fg(t.label)
             },
@@ -383,23 +377,20 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, 
     ]));
 
     // Following lines: dense 1-line progress bar per drive
-    let bar_width: usize = if inner.width >= 95 { 14 } else { 8 };
+    let bar_width: usize = match inner.width {
+        150.. => 30,
+        120.. => 22,
+        95.. => 14,
+        _ => 8,
+    };
     for (idx, d) in state.drives.iter().enumerate() {
         let is_focused = idx == state.focused_drive && state.active_view == ActiveView::LiveBoxes;
         let ratio = d.progress_ratio();
-        let (filled_bar, empty_bar) = render_split_bar(ratio, bar_width);
         let pct = (ratio * 100.0).round() as u16;
 
         let tag = status_short_tag(d.status);
-        let tag_style = match d.status {
-            DriveRunStatus::Running => Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-            DriveRunStatus::Completed => Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-            DriveRunStatus::Cancelled => Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
-            DriveRunStatus::Pending | DriveRunStatus::Unavailable => Style::new().fg(t.label),
-        };
-
-        let detail = match (&d.current_folder, d.status) {
-            (Some(name), _) => match d.subdir_progress_label() {
+        let detail = match (&d.active_folder, d.status) {
+            (Some(ActiveFolder { name, .. }), _) => match d.subdir_progress_label() {
                 Some(sub) => trf!("Folder: {0} ({1})", name, sub),
                 None => trf!("Folder: {0}", name),
             },
@@ -411,31 +402,29 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, 
 
         let prefix = if is_focused { "▸" } else { " " };
         let label_style = if is_focused {
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD)
+            bold(t.accent)
         } else {
-            Style::new().fg(t.title).add_modifier(Modifier::BOLD)
+            bold(t.title)
         };
 
         let mut spans = vec![
+            Span::styled(format!("{prefix}[{}] ", idx + 1), Style::new().fg(t.label)),
+            Span::styled(format!("{:<2} ", d.label), label_style),
+            Span::styled(format!("{:<9} ", d.algorithm), Style::new().fg(t.label)),
+            Span::styled(format!("{tag:<4} "), status_style(d.status, t)),
+        ];
+        spans.extend(meter(ratio, bar_width, t));
+        spans.extend([
+            Span::styled(format!(" {pct:>3}%"), bold(t.title)),
             Span::styled(
-                format!("{prefix}[{}] {:<2} {:<8} ", idx + 1, d.label, d.algorithm),
-                label_style,
-            ),
-            Span::styled(format!("{tag:<4} "), tag_style),
-            Span::styled(filled_bar, tag_style),
-            Span::styled(empty_bar, Style::new().fg(t.dim)),
-            Span::styled(
-                format!(
-                    " {:>3}% ({:>2}/{:<2}) ",
-                    pct, d.folders_done, d.folders_total
-                ),
-                Style::new().fg(t.text),
+                format!(" ({:>2}/{:<2}) ", d.folders_done, d.folders_total),
+                Style::new().fg(t.label),
             ),
             Span::styled(
                 format!("{:>10} ", format_bytes(d.total_saved_bytes())),
-                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
+                bold(t.ok),
             ),
-        ];
+        ]);
 
         if inner.width >= 76 {
             spans.push(Span::styled(detail, Style::new().fg(t.label)));
@@ -465,7 +454,7 @@ fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: T
         tr("Errors"),
         tr("Time"),
     ])
-    .style(Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
+    .style(bold(t.accent));
 
     let rows: Vec<Row<'_>> = state
         .drives
@@ -496,14 +485,12 @@ fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: T
             };
 
             Row::new(vec![
-                Cell::from(d.label.as_str())
-                    .style(Style::new().fg(t.title).add_modifier(Modifier::BOLD)),
+                Cell::from(d.label.as_str()).style(bold(t.title)),
                 Cell::from(d.algorithm.as_str()).style(Style::new().fg(t.text)),
                 Cell::from(format!("{}/{}", d.folders_done, d.folders_total))
                     .style(Style::new().fg(t.text)),
                 Cell::from(d.total_files().to_string()).style(Style::new().fg(t.text)),
-                Cell::from(format_bytes(d.total_saved_bytes()))
-                    .style(Style::new().fg(t.ok).add_modifier(Modifier::BOLD)),
+                Cell::from(format_bytes(d.total_saved_bytes())).style(bold(t.ok)),
                 Cell::from(delta_str).style(Style::new().fg(t.text)),
                 Cell::from(d.total_errors().to_string()).style(if d.total_errors() > 0 {
                     Style::new().fg(t.warn)
@@ -526,27 +513,16 @@ fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: T
         Constraint::Fill(1),
     ];
 
-    let table = Table::new(rows, widths).header(header).block(
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(t.border))
-            .title(Span::styled(
-                tr(" Final report per drive "),
-                Style::new().fg(t.ok).add_modifier(Modifier::BOLD),
-            )),
-    );
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(panel(t, false).title(Span::styled(tr(" Final report per drive "), bold(t.ok))));
     frame.render_widget(table, drives_area);
 
     if let Some(final_rep) = &state.final_report {
         let top = final_rep.top_folders_by_savings(50);
         if top.is_empty() {
-            let empty_block = Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(Style::new().fg(t.border))
-                .title(Span::styled(
-                    tr(" Top folders by savings "),
-                    Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-                ));
+            let empty_block =
+                panel(t, false).title(Span::styled(tr(" Top folders by savings "), bold(t.title)));
             frame.render_widget(
                 Paragraph::new(tr("No extra bytes were saved in this run (files were already compressed or gained nothing)."))
                     .style(Style::new().fg(t.label))
@@ -563,7 +539,7 @@ fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: T
                 tr("Files"),
                 tr("Time"),
             ])
-            .style(Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
+            .style(bold(t.accent));
 
             let skip = state.report_scroll.min(top.len().saturating_sub(1));
             let f_rows: Vec<Row<'_>> = top
@@ -574,8 +550,7 @@ fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: T
                     Row::new(vec![
                         Cell::from(format!("{}", i + 1)).style(Style::new().fg(t.label)),
                         Cell::from(f.path.display().to_string()).style(Style::new().fg(t.text)),
-                        Cell::from(format_bytes(f.saved_bytes))
-                            .style(Style::new().fg(t.ok).add_modifier(Modifier::BOLD)),
+                        Cell::from(format_bytes(f.saved_bytes)).style(bold(t.ok)),
                         Cell::from(format!("{:.2}x", f.compression_ratio))
                             .style(Style::new().fg(t.text)),
                         Cell::from(f.files_compressed.to_string()).style(Style::new().fg(t.text)),
@@ -594,25 +569,20 @@ fn render_summary_view(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: T
                 Constraint::Length(9),
             ];
 
-            let f_table = Table::new(f_rows, f_widths).header(f_header).block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::new().fg(t.border))
-                    .title(Span::styled(
+            let f_table =
+                Table::new(f_rows, f_widths)
+                    .header(f_header)
+                    .block(panel(t, false).title(Span::styled(
                         trf!(" Top folders by space saved ({0}) ", top.len()),
-                        Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-                    )),
-            );
+                        bold(t.accent),
+                    )));
             frame.render_widget(f_table, top_area);
         }
     } else {
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(t.border))
-            .title(Span::styled(
-                tr(" Top folders by space saved "),
-                Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-            ));
+        let block = panel(t, false).title(Span::styled(
+            tr(" Top folders by space saved "),
+            bold(t.title),
+        ));
         frame.render_widget(
             Paragraph::new(tr(
                 "Waiting for the drives to finish to build the final ranking...",
@@ -628,12 +598,7 @@ fn render_help_popup(frame: &mut Frame<'_>, area: Rect, t: Theme) {
     let popup_area = area.centered(Constraint::Percentage(70), Constraint::Length(16));
     frame.render_widget(Clear, popup_area);
 
-    let key = |k: &str| {
-        Span::styled(
-            format!("  {k:<22}"),
-            Style::new().fg(t.title).add_modifier(Modifier::BOLD),
-        )
-    };
+    let key = |k: &str| Span::styled(format!("  {k:<22}"), bold(t.title));
     let desc = |d: &str| Span::styled(d.to_owned(), Style::new().fg(t.text));
 
     let lines = vec![
@@ -664,7 +629,7 @@ fn render_help_popup(frame: &mut Frame<'_>, area: Rect, t: Theme) {
         Line::from(vec![
             key("t"),
             desc(tr(
-                "Change color palette (default/nord/gruvbox/dracula/mono)",
+                "Change color palette (default/nord/gruvbox/dracula/light/mono)",
             )),
         ]),
         Line::from(vec![
@@ -682,14 +647,10 @@ fn render_help_popup(frame: &mut Frame<'_>, area: Rect, t: Theme) {
         ]),
     ];
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
-        .border_style(Style::new().fg(t.border_focus))
-        .title(Span::styled(
-            tr(" Shortcuts — compact-runner (Esc or ? to close) "),
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-        ));
+    let block = panel(t, true).title(Span::styled(
+        tr(" Shortcuts — compact-runner (Esc or ? to close) "),
+        bold(t.accent),
+    ));
 
     frame.render_widget(Paragraph::new(lines).block(block), popup_area);
 }
@@ -709,7 +670,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: Theme) 
         )
     };
 
-    frame.render_widget(Paragraph::new(text).style(Style::new().fg(t.label)), area);
+    frame.render_widget(Paragraph::new(key_hints(text, t)), area);
 }
 
 const fn status_short_tag(status: DriveRunStatus) -> &'static str {
@@ -722,12 +683,6 @@ const fn status_short_tag(status: DriveRunStatus) -> &'static str {
     }
 }
 
-fn render_split_bar(ratio: f64, width: usize) -> (String, String) {
-    let filled = ((ratio.clamp(0.0, 1.0)) * width as f64).round() as usize;
-    let empty = width.saturating_sub(filled);
-    ("█".repeat(filled), "░".repeat(empty))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -737,7 +692,7 @@ mod tests {
 
     use crate::config::Algorithm;
     use crate::discovery::{CompactMode, DrivePlan, FolderTask, RunMode};
-    use crate::runner::{CompactLogKind, CompactLogLine, RunnerEvent};
+    use crate::runner::{CompactLogKind, CompactLogLine, FolderMetrics, RunnerEvent};
 
     use super::*;
 
@@ -748,13 +703,29 @@ mod tests {
         let mut app = four_drive_state();
         let drive = &mut app.drives[0];
         assert_eq!(drive.algorithm, "XPRESS4K");
-        drive.current_folder = Some("Modding".to_owned());
-        drive.current_folder_algorithm = Some("LZX".to_owned());
-        assert_eq!(folder_title_part(drive), " · Modding · LZX");
-        drive.current_folder_algorithm = Some("XPRESS4K".to_owned());
-        assert_eq!(folder_title_part(drive), " · Modding");
-        drive.current_folder = None;
+        let folder = |algorithm: &str| {
+            Some(ActiveFolder {
+                name: "Games".to_owned(),
+                algorithm: algorithm.to_owned(),
+                ..ActiveFolder::default()
+            })
+        };
+        drive.active_folder = folder("LZX");
+        assert_eq!(folder_title_part(drive), " · Games · LZX");
+        drive.active_folder = folder("XPRESS4K");
+        assert_eq!(folder_title_part(drive), " · Games");
+        drive.active_folder = None;
         assert_eq!(folder_title_part(drive), "");
+    }
+
+    #[test]
+    fn result_lines_split_the_name_from_the_numbers() {
+        assert_eq!(
+            split_result_line("my file.pak 1.048.576 : 524.288 = 2,0 to 1 [OK]"),
+            Some(("my file.pak", " 1.048.576 : 524.288 = 2,0 to 1 "))
+        );
+        assert_eq!(split_result_line("notes.txt [OK]"), None);
+        assert_eq!(split_result_line("a : b = c"), None);
     }
 
     fn four_drive_state() -> AppState {
@@ -805,12 +776,12 @@ mod tests {
         });
         app.apply_event(RunnerEvent::FolderProgress {
             drive_idx: 0,
-            current_subdir: r"C:\FolderA\".to_owned(),
-            last_file: "sample.bin".to_owned(),
-            live_dirs_visited: 3,
-            live_files: 1,
-            live_saved_bytes: 524_288,
-            live_errors: 0,
+            metrics: FolderMetrics {
+                items_visited: 3,
+                files: 1,
+                saved_bytes: 524_288,
+                errors: 0,
+            },
             log_lines: VecDeque::from([CompactLogLine {
                 text: "sample.bin 1048576 : 524288 = 2,0 to 1 [OK]".to_owned(),
                 kind: CompactLogKind::FileOk,
@@ -896,7 +867,7 @@ mod tests {
         assert!(!text.contains("XPRESS4K [DONE]"));
         assert!(text.contains("[2] D: LZX"));
         // ...but the run status panel still lists the finished drive.
-        assert!(text.contains("[1] C: XPRESS4K DONE"));
+        assert!(text.contains("[1] C: XPRESS4K  DONE"));
     }
 
     #[test]
@@ -1059,12 +1030,12 @@ mod tests {
             }
             app.apply_event(RunnerEvent::FolderProgress {
                 drive_idx: i,
-                current_subdir: sub,
-                last_file: "asset_05.pak".to_owned(),
-                live_dirs_visited: visited,
-                live_files: visited * 37,
-                live_saved_bytes: visited * 9_437_184,
-                live_errors: 0,
+                metrics: FolderMetrics {
+                    items_visited: visited,
+                    files: visited * 37,
+                    saved_bytes: visited * 9_437_184,
+                    errors: 0,
+                },
                 log_lines: log,
             });
         }
