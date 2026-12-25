@@ -58,7 +58,7 @@ The binary runs elevated (`requireAdministrator` manifest), so it is hardened ag
 1. `GET https://api.github.com/repos/<update_repo>/releases/latest` (JSON capped at 512 KiB).
 2. Picks the `*-win64.zip` asset and requires the `sha256:` digest that GitHub publishes for it.
 3. Downloads the ZIP over HTTPS only (64 MiB cap; up to 5 redirects, each validated by `update` as HTTPS), checks the SHA-256, and extracts only `compact-runner.exe` and the files under `terminal/` (64 and 128 MiB caps against ZIP bombs; paths that could leave the folder are ignored). The file must start with the PE `MZ` header.
-4. Writes a changed terminal to `terminal.new\`; the next start swaps the folders.
-5. Swaps atomically: `compact-runner.exe` → `.old`, `.new` → `compact-runner.exe`, with rollback on error. The `.old` file is removed on the next start. `compact-runner.toml` is never touched.
+4. Swaps atomically: `compact-runner.exe` → `.old`, `.new` → `compact-runner.exe`, with rollback on error. The `.old` file is removed on the next start. `compact-runner.toml` is never touched.
+5. Writes a changed terminal to `terminal.new\`; the next start swaps the folders.
 
 The release workflow also publishes a `.sha256` file and a GitHub build provenance attestation for manual verification (see the README).

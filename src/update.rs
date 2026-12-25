@@ -209,10 +209,10 @@ where
         .map_err(UpdateError::Network)?;
     verify_sha256(&zip_bytes, release).map_err(UpdateError::Integrity)?;
     let package = read_package(&zip_bytes).map_err(UpdateError::Integrity)?;
-    // Best effort, and before the swap: without the terminal the program still works in the
-    // console it is in.
-    terminal::stage(dir, &package.terminal);
     swap_executable(dir, target_exe, &package.exe).map_err(UpdateError::Install)?;
+    // After the swap: the old program must not open a terminal its lockdown was not checked
+    // with. Best effort: without the terminal the program works in the console it is in.
+    terminal::stage(dir, &package.terminal);
 
     Ok(PendingRestart {
         exe: target_exe.to_path_buf(),
@@ -389,7 +389,11 @@ fn terminal_rel_path(name: &str) -> Option<&str> {
         && rel
             .split('/')
             .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']));
-    (safe && !rel.starts_with("settings/")).then_some(rel)
+    let settings = rel
+        .split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case("settings"));
+    (safe && !settings).then_some(rel)
 }
 
 fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
@@ -579,6 +583,8 @@ mod tests {
                 "pkg/terminal/../evil.dll",
                 "pkg/terminal/c:evil.dll",
                 "pkg/terminal/settings/settings.json",
+                "pkg/terminal/Settings/state.json",
+                "pkg/terminal/settings",
             ] {
                 writer.start_file(name, opts).unwrap();
                 writer.write_all(b"9.9").unwrap();

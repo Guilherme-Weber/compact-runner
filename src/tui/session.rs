@@ -124,6 +124,7 @@ impl TerminalSession {
         let ui_thread = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
             if std::thread::current().id() == ui_thread {
+                clear_taskbar_progress();
                 write_terminal_modes(false, false);
                 ratatui::restore();
                 orig_hook(info);
@@ -184,9 +185,9 @@ impl TerminalSession {
         // Synchronized update (DEC 2026): the terminal paints the frame whole or not at all.
         // Consoles without it ignore the markers.
         queue!(FrameWriter(Rc::clone(&self.frame)), BeginSynchronizedUpdate)?;
-        let drawn = self.terminal.draw(|frame| f(frame, t)).map(|_| ());
+        self.terminal.draw(|frame| f(frame, t))?;
         queue!(FrameWriter(Rc::clone(&self.frame)), EndSynchronizedUpdate)?;
-        drawn.and(emit(&self.frame))
+        emit(&self.frame)
     }
 
     /// One centered line on an otherwise empty screen, for a short wait.
@@ -233,8 +234,9 @@ impl TerminalSession {
         }
         self.closed = true;
         self.input_stop.cancel();
-        self.set_progress(TaskbarProgress::Hidden);
-        let _ = emit(&self.frame);
+        // A frame cut short by an error or a panic never reaches the screen.
+        self.frame.borrow_mut().clear();
+        clear_taskbar_progress();
         write_terminal_modes(false, false);
         self.mouse_enabled = false;
         self.bracketed_paste = false;
@@ -246,6 +248,12 @@ impl Drop for TerminalSession {
     fn drop(&mut self) {
         self.restore_terminal();
     }
+}
+
+fn clear_taskbar_progress() {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(TaskbarProgress::Hidden.sequence().as_bytes());
+    let _ = out.flush();
 }
 
 fn write_mouse_mode(on: bool) {

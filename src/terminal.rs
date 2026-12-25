@@ -240,7 +240,9 @@ fn activate_staged(app_dir: &Path) {
         return;
     }
     if std::fs::rename(&staged, &live).is_err() {
+        // The retired copy may be the only one left.
         let _ = std::fs::rename(&retired, &live);
+        return;
     }
     let _ = std::fs::remove_dir_all(&retired);
 }

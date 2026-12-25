@@ -171,8 +171,12 @@ impl ListedDir {
     fn new(path: PathBuf) -> Self {
         // Normalized with a child on the end, so the last component gets the same treatment as
         // in the key of a file inside it.
-        let mut key = normalize_path_key(&path.join("x").to_string_lossy());
-        key.truncate(key.len() - 2);
+        let child = normalize_path_key(&path.join("x").to_string_lossy());
+        let key = child
+            .strip_suffix('x')
+            .unwrap_or(&child)
+            .trim_end_matches('\\')
+            .to_owned();
         Self { path, key }
     }
 }
@@ -619,8 +623,11 @@ fn delete_dirs(tx: &Transaction<'_>, ids: &[i64]) -> rusqlite::Result<()> {
 pub fn needs_upgrade(path: &Path) -> bool {
     use rusqlite::OpenFlags;
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .and_then(|conn| user_version(&conn))
-        .is_ok_and(|version| version == 1)
+        .and_then(|conn| {
+            let owner: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+            Ok(owner == APPLICATION_ID && user_version(&conn)? == 1)
+        })
+        .unwrap_or(false)
 }
 
 /// Converts layout 1 (`files(key, ...)`, one full path per row, algorithm as text) in one
@@ -628,7 +635,8 @@ pub fn needs_upgrade(path: &Path) -> bool {
 fn upgrade_from_v1(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Another instance may have converted it while this one waited for the lock.
-    if user_version(&tx)? == 1 {
+    let converts = user_version(&tx)? == 1;
+    if converts {
         tx.execute_batch(&format!(
             "ALTER TABLE files RENAME TO files_v1;{CREATE_TABLES}"
         ))?;
@@ -668,7 +676,10 @@ fn upgrade_from_v1(conn: &mut Connection) -> Result<()> {
     }
     tx.commit()?;
     // Best effort: without room for the copy the cache works the same, only larger.
-    let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+    if converts {
+        let _ = conn.execute_batch("VACUUM;");
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
     Ok(())
 }
 
@@ -1020,6 +1031,18 @@ mod tests {
         assert!(needs_compact(&file, Some(&resized), LZX));
         let rewritten = CachedFile { mtime: 6, ..same };
         assert!(needs_compact(&file, Some(&rewritten), LZX));
+    }
+
+    #[test]
+    fn folder_keys_survive_odd_roots() {
+        for (path, key) in [
+            (r"C:\", "c:"),
+            ("C:", "c:"),
+            ("", ""),
+            (r"C:\Foo\", r"c:\foo"),
+        ] {
+            assert_eq!(ListedDir::new(PathBuf::from(path)).key, key, "{path:?}");
+        }
     }
 
     #[test]

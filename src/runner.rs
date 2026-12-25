@@ -776,12 +776,15 @@ impl DriveWorker {
         // for every file, so flushing on headers sent one event (and one redraw) per file.
         let mut next_emit = tokio::time::Instant::now();
         let mut pending_logs: VecDeque<CompactLogLine> = VecDeque::with_capacity(MAX_BATCH_LINES);
+        // Counters moved since the last event, with or without a line for the log.
+        let mut dirty = false;
         let mut was_cancelled = false;
         let mut last_header = String::new();
 
         if let Some(out_pipe) = stdout {
             let mut reader = BufReader::new(out_pipe);
             let mut buf = Vec::with_capacity(512);
+            let mut line = Vec::with_capacity(512);
             loop {
                 tokio::select! {
                     _ = self.cancel.cancelled() => {
@@ -789,7 +792,8 @@ impl DriveWorker {
                         break;
                     }
                     // compact.exe went quiet (large file): show what is already here.
-                    _ = tokio::time::sleep_until(next_emit), if !pending_logs.is_empty() => {
+                    _ = tokio::time::sleep_until(next_emit), if dirty => {
+                        dirty = false;
                         next_emit = tokio::time::Instant::now() + EMIT_INTERVAL;
                         self.send_progress(acc, std::mem::take(&mut pending_logs));
                     }
@@ -801,13 +805,16 @@ impl DriveWorker {
                             // An unterminated last line may already be in `buf`.
                             Ok(0) if buf.is_empty() => break,
                             Ok(_) => {
-                                let line = std::mem::take(&mut buf);
+                                // Left empty for the next line, with its capacity.
+                                std::mem::swap(&mut line, &mut buf);
+                                buf.clear();
                                 let text = String::from_utf8_lossy(&line);
                                 let trimmed = printable(text.trim());
                                 if trimmed.is_empty() {
                                     continue;
                                 }
                                 let parsed = acc.ingest(&trimmed);
+                                dirty = true;
                                 if let (
                                     Some(map),
                                     ParsedLine::FileCompressed {
@@ -843,6 +850,7 @@ impl DriveWorker {
 
                                 let now = tokio::time::Instant::now();
                                 if now >= next_emit {
+                                    dirty = false;
                                     next_emit = now + EMIT_INTERVAL;
                                     self.send_progress(acc, std::mem::take(&mut pending_logs));
                                 }
@@ -864,7 +872,7 @@ impl DriveWorker {
             pending_logs.push_back(line);
         }
 
-        if !pending_logs.is_empty() {
+        if dirty || !pending_logs.is_empty() {
             self.send_progress(acc, pending_logs);
         }
 
@@ -1203,6 +1211,33 @@ The compression ratio is 2,0 to 1.
         }
         assert!(events <= allowed, "{events} events, {allowed} allowed");
         assert_eq!(headers, 1);
+    }
+
+    /// Files already compressed print only their folder's header, which the log shows once: the
+    /// progress count still has to reach the interface.
+    #[tokio::test]
+    async fn progress_moves_when_every_file_is_skipped() {
+        let (worker, mut rx) = sample_worker();
+        let header = "Compressing files in C:\\Demo\\\n\n".repeat(50);
+        let _ = worker
+            .execute_folder_streams(
+                &sample_task("Demo"),
+                Some(Cursor::new(header.into_bytes())),
+                Some(tokio::io::empty()),
+                Instant::now(),
+                |c| async move { (c, ProcessExit::Success) },
+            )
+            .await;
+        let mut visited = 0;
+        while let Ok(ev) = rx.try_recv() {
+            if let RunnerEvent::FolderProgress {
+                live_dirs_visited, ..
+            } = ev
+            {
+                visited = live_dirs_visited;
+            }
+        }
+        assert_eq!(visited, 50);
     }
 
     /// A quiet `compact.exe` (one huge file) must not hold back the lines already read, and a line

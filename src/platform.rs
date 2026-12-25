@@ -40,7 +40,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             DeleteMenu, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
-            MF_BYCOMMAND,
+            IsWindowVisible, MF_BYCOMMAND,
         },
     },
     core::{BOOL, HSTRING, PWSTR},
@@ -289,12 +289,16 @@ fn window_class(hwnd: HWND) -> String {
 }
 
 /// `true` when the console is a `conhost` window. Windows Terminal and other pseudoconsole hosts
-/// give a hidden window of another class.
+/// give a hidden window, on some Windows versions with the same class.
 #[cfg(windows)]
 pub fn is_classic_console() -> bool {
-    // SAFETY: no preconditions; a null window means no console.
-    let hwnd = unsafe { GetConsoleWindow() };
-    !hwnd.is_invalid() && window_class(hwnd) == "ConsoleWindowClass"
+    // SAFETY: no preconditions; a null window means no console, and `IsWindowVisible` takes any
+    // handle.
+    let (hwnd, visible) = unsafe {
+        let hwnd = GetConsoleWindow();
+        (hwnd, IsWindowVisible(hwnd).as_bool())
+    };
+    visible && window_class(hwnd) == "ConsoleWindowClass"
 }
 
 #[cfg(not(windows))]
