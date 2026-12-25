@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.4.0] - 2026-12-25
+
 ### Adicionado
 
 - **Terminal portátil:** o ZIP agora traz um Windows Terminal enxuto e travado em `terminal\`. Com
