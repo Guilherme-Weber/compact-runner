@@ -68,6 +68,8 @@ Domain terms used in the code, the configuration guide and the architecture note
   `AlreadyCompressed` (`compact.exe` printed nothing for it in a clean batch).
 - **File-list batch** (`split_batches`): explicit paths for one `compact.exe` call, without
   `/S`, kept under `COMMAND_LINE_BUDGET` (30,000 UTF-16 units). One folder can take several.
+- **Cache layout**: layout 2 stores each folder path once (`dirs`) and its files by name
+  (`files`); a layout 1 file is converted when opened (ADR 0008).
 - **Rescan** (`--rescan`): one run that ignores the cache and rewrites it.
 
 ## Reporting
@@ -93,6 +95,8 @@ Domain terms used in the code, the configuration guide and the architecture note
   progress and the space saved.
 - **Terminal session** (`TerminalSession`): the only owner of the terminal: it opens the
   alternate screen, installs the panic hook and restores the terminal on exit.
+- **Portable terminal** (`terminal`, `terminal\`): the locked-down Windows Terminal shipped with
+  the program; the start menu moves there from the classic console (ADR 0009).
 - **Translation key** (`tr`, `trf!`): the English text is the key into the pt-BR table (ADR
   0006).
 
@@ -101,4 +105,5 @@ Domain terms used in the code, the configuration guide and the architecture note
 - **Update check**: at start, the program reads the latest GitHub release (5 s timeout). A
   network failure never blocks the run. `--no-update` or `auto_update = false` turn it off.
 - **Swap**: the updater installs a new version by renaming `exe → .old` and `.new → exe`, with
-  rollback. The `.old` file is removed at the next start.
+  rollback. The `.old` file is removed at the next start. A new
+  portable terminal waits in `terminal.new\` for that start.

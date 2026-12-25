@@ -153,6 +153,14 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
 const PT_BR: &[(&str, &str)] = &[
     // Shared words
     ("Yes", "Sim"),
+    ("on", "ligado"),
+    ("off", "desligado"),
+    ("Saved to {0}", "Salvo em {0}"),
+    ("Could not save: {0}", "Erro ao salvar: {0}"),
+    (
+        "Converting the file cache to a smaller layout (only once)...",
+        "Convertendo o cache de arquivos para um formato menor (só uma vez)...",
+    ),
     ("No", "Não"),
     ("built-in default", "padrão embutido"),
     // lib.rs: plain output, dry run, errors
@@ -447,12 +455,12 @@ const PT_BR: &[(&str, &str)] = &[
         "nome de entrada inválido no ZIP: {0}",
     ),
     (
-        "could not extract the executable: {0}",
-        "falha ao extrair executável: {0}",
+        "could not extract the package: {0}",
+        "falha ao extrair o pacote: {0}",
     ),
     (
-        "the executable inside the package exceeds the maximum size",
-        "executável dentro do pacote excede o tamanho máximo",
+        "a file inside the package exceeds the maximum size",
+        "um arquivo dentro do pacote excede o tamanho máximo",
     ),
     (
         "the extracted file is not a valid Windows executable (MZ)",
@@ -735,8 +743,8 @@ const PT_BR: &[(&str, &str)] = &[
         "Alternar entre Caixas de Log e Relatório",
     ),
     (
-        "Change color palette (default/nord/gruvbox/dracula/mono)",
-        "Trocar paleta de cores (default/nord/gruvbox/dracula/mono)",
+        "Change color palette (default/nord/gruvbox/dracula/light/mono)",
+        "Trocar paleta de cores (default/nord/gruvbox/dracula/light/mono)",
     ),
     (
         "Turn mouse capture on/off (text selection)",

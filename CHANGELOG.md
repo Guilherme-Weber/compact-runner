@@ -8,6 +8,30 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Portable terminal:** the ZIP now includes a trimmed, locked-down Windows Terminal in
+  `terminal\`. A double-clicked `compact-runner.exe` opens its start menu there instead of in the
+  classic console. Runs started with a direct action keep their console and exit code. **From
+  0.3.2 or older, extract the ZIP once:** the updater of those versions replaces only the `.exe`.
+- Progress of the whole run on the taskbar button.
+- `light` theme, for terminals with a light background.
+
+### Changed
+
+- **New look:** gradient progress bars that grow with the window, highlighted menu row, quieter
+  borders, and log lines where the file name stands out from the numbers.
+- **File cache:** each folder path is stored once. A cache of 3.6 million files went from 632 MB to
+  221 MB, and checking 40,000 unchanged files takes half the time and memory. The existing cache is
+  converted once, at the first run (17 s for that one). Older versions do not read the new layout.
+- The screen is drawn at most 30 times per second, each frame in one write, and a drive's
+  events are grouped: a folder with many small files no longer redraws the screen for each one.
+- The log shows a folder's header once instead of once per file.
+
+### Fixed
+
+- The message after saving a report and the mouse `on`/`off` state were not translated.
+
 ## [0.3.2] - 2026-12-20
 
 ### Fixed

@@ -6,7 +6,8 @@
     Builds `compact-runner.exe` in release with the static CRT and `--remap-path-prefix` (no local
     paths leak), checks the UAC `requireAdministrator` manifest, the absence of `vcruntime140.dll`
     and the `--version` output, copies `compact-runner.exe` to the root and writes:
-      - dist\compact-runner-<version>-win64.zip
+      - dist\compact-runner-<version>-win64.zip (with the portable Windows Terminal in terminal\,
+        taken from the official Microsoft ZIP, pinned by SHA-256 in src/terminal.rs)
       - dist\compact-runner-<version>-win64.zip.sha256
       - dist\notes.md (taken from the matching CHANGELOG.md section, with a link to
         CHANGELOG.pt-BR.md; both changelogs must have the section)
@@ -96,6 +97,51 @@ Copy-Item (Join-Path $root 'README.pt-BR.md') $stage
 Copy-Item (Join-Path $root 'CHANGELOG.md') $stage
 Copy-Item (Join-Path $root 'CHANGELOG.pt-BR.md') $stage
 Copy-Item (Join-Path $root 'SECURITY.md') $stage
+
+# Portable Windows Terminal (ADR 0009). src/terminal.rs holds the version, the hash and the files.
+$termRs = Get-Content (Join-Path $root 'src\terminal.rs') -Raw
+function Get-RustMatch([string]$Name, [string]$Pattern) {
+    $m = [regex]::Match($termRs, "(?s)const $Name\s*:\s*$Pattern;")
+    if (-not $m.Success) { throw "src/terminal.rs has no const $Name" }
+    $m.Groups[1].Value
+}
+$wtVersion = Get-RustMatch 'WT_VERSION' '&str\s*=\s*"([^"]+)"'
+$wtSha256 = Get-RustMatch 'WT_ZIP_SHA256' '&str\s*=\s*"([^"]+)"'
+$wtFiles = [regex]::Matches((Get-RustMatch 'WT_ZIP_ALLOWLIST' '&\[&str\]\s*=\s*&\[(.*?)\]'), '"([^"]+)"') |
+    ForEach-Object { $_.Groups[1].Value }
+
+$wtCache = Join-Path $root 'target\wt-cache'
+$wtName = "Microsoft.WindowsTerminal_${wtVersion}_x64.zip"
+$wtZip = Join-Path $wtCache $wtName
+if (-not (Test-Path $wtZip)) {
+    New-Item -ItemType Directory -Force $wtCache | Out-Null
+    Invoke-WebRequest "https://github.com/microsoft/terminal/releases/download/v$wtVersion/$wtName" -OutFile $wtZip
+}
+$wtHash = (Get-FileHash $wtZip -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($wtHash -ne $wtSha256) { throw "$wtName has SHA-256 $wtHash (expected $wtSha256)" }
+
+$wtTmp = Join-Path $dist "wt-$PID"
+$wtStage = Join-Path $stage 'terminal'
+try {
+    Expand-Archive $wtZip $wtTmp -Force
+    $wtRoot = (Get-ChildItem $wtTmp -Directory | Select-Object -First 1).FullName
+    foreach ($rel in $wtFiles) {
+        $from = Join-Path $wtRoot $rel
+        if ($rel -match '\.(exe|dll)$') {
+            $sig = Get-AuthenticodeSignature -LiteralPath $from
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*CN=Microsoft Corporation*') {
+                throw "Authenticode check failed for ${rel}: $($sig.Status)"
+            }
+        }
+        $to = Join-Path $wtStage $rel
+        New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+        Copy-Item -LiteralPath $from $to
+    }
+} finally {
+    Remove-Item $wtTmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+[IO.File]::WriteAllText((Join-Path $wtStage '.portable'), '')
+[IO.File]::WriteAllText((Join-Path $wtStage 'VERSION'), "$wtVersion`n")
 
 $gitTs = $null
 try {

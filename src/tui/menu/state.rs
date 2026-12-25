@@ -15,7 +15,8 @@ use crate::i18n::{tr, trf};
 use crate::report::printable;
 use crate::update::{PendingRestart, ReleaseInfo, UpdateCheckOutcome, UpdateError};
 
-use super::super::session::{hit_test, lower_code, spinner_char};
+use super::super::session::{hit_test, lower_code};
+use super::super::widgets::spinner_char;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum UpdateBanner {
@@ -236,7 +237,7 @@ impl MenuState {
         &self.update_banner
     }
 
-    pub(super) const fn spinner_char(&self) -> &'static str {
+    pub(super) fn spinner_char(&self) -> &'static str {
         spinner_char(self.spinner_tick)
     }
 

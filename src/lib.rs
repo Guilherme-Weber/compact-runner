@@ -15,6 +15,7 @@ mod parser;
 mod platform;
 mod report;
 mod runner;
+mod terminal;
 mod tui;
 mod update;
 #[cfg(windows)]
@@ -43,6 +44,9 @@ use crate::report::{FinalReport, FolderStatus, format_bytes, format_duration};
 use crate::runner::{ActiveRun, CacheOptions, RunStep, RunnerEvent};
 use crate::tui::TerminalSession;
 use crate::tui::menu::MenuOutcome;
+
+/// Cancelled run (the SIGINT convention).
+const EXIT_CANCELLED: u8 = 130;
 
 pub async fn run() -> Result<ExitCode> {
     harden_dll_search();
@@ -79,6 +83,10 @@ pub async fn run() -> Result<ExitCode> {
     let elevated = ensure_elevated(args.allow_non_admin, args.dry_run)?;
     let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
 
+    // In the portable terminal nobody reads the exit code, and one other than 0 keeps the window
+    // open with a message: only a real error does that.
+    let in_own_window = terminal::attach_to_host();
+
     let (plans, use_plain, mut session) = match args.resolve_launch_mode(interactive_tty) {
         LaunchMode::InitConfig => unreachable!("handled above"),
         LaunchMode::DryRun => {
@@ -111,6 +119,10 @@ pub async fn run() -> Result<ExitCode> {
             (plans, use_plain, session)
         }
         LaunchMode::InteractiveMenu => {
+            // Unelevated (tests), the terminal could not start this program back.
+            if elevated && terminal::reopen_in_portable() {
+                return Ok(ExitCode::SUCCESS);
+            }
             let mut session = TerminalSession::enter()?;
             let menu_res = tui::menu::run_startup_menu(
                 &mut session,
@@ -149,6 +161,9 @@ pub async fn run() -> Result<ExitCode> {
                     println!("{}", tr("Update finished — restarting compact-runner..."));
                     let status = pending.relaunch()?;
                     let code = u8::try_from(status.code().unwrap_or(0)).unwrap_or(1);
+                    if in_own_window && code == EXIT_CANCELLED {
+                        return Ok(ExitCode::SUCCESS);
+                    }
                     return Ok(ExitCode::from(code));
                 }
                 MenuOutcome::Quit => {
@@ -175,7 +190,15 @@ pub async fn run() -> Result<ExitCode> {
     }
 
     let mut plans = plans;
-    let cache = open_file_cache(&cfg, args.rescan, &mut plans);
+    let cache_path = cache::exe_cache_path().filter(|_| cfg.file_cache);
+    if cache_path.as_deref().is_some_and(cache::needs_upgrade) {
+        let notice = tr("Converting the file cache to a smaller layout (only once)...");
+        match session.as_mut() {
+            Some(s) => s.show_notice(notice)?,
+            None => println!("{notice}"),
+        }
+    }
+    let cache = open_file_cache(cache_path, &cfg, args.rescan, &mut plans).await;
     let job = Arc::new(ChildJobObject::new()?);
 
     let report = if use_plain {
@@ -196,8 +219,8 @@ pub async fn run() -> Result<ExitCode> {
     }
 
     // Cancelled operations exit 130 (SIGINT convention) so chained scripts stop.
-    if report.cancelled {
-        Ok(ExitCode::from(130))
+    if report.cancelled && !in_own_window {
+        Ok(ExitCode::from(EXIT_CANCELLED))
     } else {
         Ok(ExitCode::SUCCESS)
     }
@@ -206,19 +229,25 @@ pub async fn run() -> Result<ExitCode> {
 /// Opens the file cache next to the executable (ADR 0007). A cache that cannot be opened
 /// (another program's file, another layout, locked) turns it off for this run with a warning on
 /// the first available drive: the run itself goes on as before the cache existed.
-fn open_file_cache(cfg: &AppConfig, rescan: bool, plans: &mut [DrivePlan]) -> CacheOptions {
+async fn open_file_cache(
+    path: Option<PathBuf>,
+    cfg: &AppConfig,
+    rescan: bool,
+    plans: &mut [DrivePlan],
+) -> CacheOptions {
     let mut options = CacheOptions {
         cache: None,
         rescan,
         skip_reparse: cfg.skip_reparse_points,
     };
-    if !cfg.file_cache {
-        return options;
-    }
-    let Some(path) = cache::exe_cache_path() else {
+    let Some(path) = path else {
         return options;
     };
-    match FileCache::open(&path) {
+    let opening = {
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || FileCache::open(&path))
+    };
+    match opening.await.expect("opening the cache does not panic") {
         Ok(store) => options.cache = Some(Arc::new(store)),
         Err(err) => {
             if let Some(plan) = plans.iter_mut().find(|p| p.available) {

@@ -14,7 +14,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::cache::{
-    COMMAND_LINE_BUDGET, CacheError, FileCache, batch_outcomes, split_batches, walk_files,
+    COMMAND_LINE_BUDGET, CacheError, FileCache, ListedFile, ScanError, ScanOptions, batch_outcomes,
+    split_batches,
 };
 use crate::config::{Algorithm, normalize_path_key};
 use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_incremental};
@@ -24,6 +25,9 @@ use crate::platform::{ChildJobObject, DiskSpaceSnapshot, query_disk_space, syste
 use crate::report::{
     DriveReport, FinalReport, FolderReport, FolderStatus, free_space_delta, printable,
 };
+
+/// Shortest time between two progress events of one drive.
+const EMIT_INTERVAL: Duration = Duration::from_millis(60);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -633,84 +637,50 @@ async fn run_folder_cached(
     job: &Arc<ChildJobObject>,
 ) -> Option<FolderReport> {
     let start = Instant::now();
-    let algorithm = alg.to_string();
-    let folder_key = normalize_path_key(&task.path.to_string_lossy());
 
-    // Walk and classify off the async threads: both read the disk.
-    let (walk, classified) = {
+    // Off the async threads: the scan reads the disk.
+    let scan = {
         let root = task.path.clone();
-        let recursive = task.recursive;
-        let skip_reparse = opts.skip_reparse;
-        let rescan = opts.rescan;
+        let options = ScanOptions {
+            algorithm: alg,
+            recursive: task.recursive,
+            skip_reparse: opts.skip_reparse,
+            rescan: opts.rescan,
+        };
         let token = cancel.child_token();
         let store = Arc::clone(store);
-        let algorithm = algorithm.clone();
-        let folder_key = folder_key.clone();
-        let joined = tokio::task::spawn_blocking(move || {
-            let walk = match walk_files(&root, recursive, skip_reparse, &token) {
-                Ok(Some(walk)) => walk,
-                Ok(None) => return Ok(None),
-                Err(_) => return Err(None),
-            };
-            match store.classify(&walk.files, &algorithm, &folder_key, recursive, rescan) {
-                Ok(classified) => Ok(Some((walk, classified))),
-                Err(err) => Err(Some(err)),
-            }
-        })
-        .await
-        .ok()?;
-        match joined {
-            Ok(Some(found)) => found,
+        let scanned =
+            tokio::task::spawn_blocking(move || store.scan_folder(&root, options, &token))
+                .await
+                .ok()?;
+        match scanned {
+            Ok(Some(scan)) => scan,
             Ok(None) => return Some(cancelled_report(task, start)),
-            Err(None) => return None,
-            Err(Some(err)) => {
+            Err(ScanError::Folder) => return None,
+            Err(ScanError::Cache(err)) => {
                 warn_cache(drive_idx, tx, &err);
                 return None;
             }
         }
     };
 
-    if let Some(first) = &walk.first_too_long {
+    if let Some(first) = &scan.first_too_long {
         let _ = tx.send(RunnerEvent::Warning {
             drive_idx,
             message: trf!(
                 "{0} file(s) not compressed: compact.exe cannot take a path longer than 259 characters (first: {1})",
-                walk.too_long,
+                scan.too_long,
                 first.display()
             ),
         });
     }
-
-    if !classified.stale.is_empty() {
-        let store = Arc::clone(store);
-        let stale = classified.stale;
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.forget(&stale)).await {
-            warn_cache(drive_idx, tx, &err);
-        }
+    if let Some(err) = &scan.prune_error {
+        warn_cache(drive_idx, tx, err);
     }
 
-    let unchanged = classified.unchanged;
-    let directories = walk.directories;
-    let (pending, recompress) = {
-        // 0 = skip, 1 = compact, 2 = compact /F.
-        let mut mark = vec![0u8; walk.files.len()];
-        for idx in classified.pending {
-            mark[idx] = 1;
-        }
-        for idx in classified.recompress {
-            mark[idx] = 2;
-        }
-        let mut pending = Vec::new();
-        let mut recompress = Vec::new();
-        for (file, mark) in walk.files.into_iter().zip(mark) {
-            match mark {
-                1 => pending.push(file),
-                2 => recompress.push(file),
-                _ => {}
-            }
-        }
-        (pending, recompress)
-    };
+    let unchanged = scan.unchanged;
+    let pending = Arc::new(scan.pending);
+    let recompress = Arc::new(scan.recompress);
 
     let _ = tx.send(RunnerEvent::FolderDirCount {
         drive_idx,
@@ -729,7 +699,7 @@ async fn run_folder_cached(
             unchanged,
             pending.len(),
             recompress.len(),
-            algorithm
+            alg
         )
     };
     send_info(drive_idx, tx, info);
@@ -737,28 +707,29 @@ async fn run_folder_cached(
     let mut acc = FolderParseAccumulator::default();
     let mut status = FolderStatus::Completed;
     let mut record_failed = false;
-    let base_args: Vec<OsString> = task
-        .compact_file_args()
+    let batches = [(&pending, false), (&recompress, true)]
         .into_iter()
-        .map(OsString::from)
-        .collect();
+        .flat_map(|(files, force)| {
+            split_batches(files, COMMAND_LINE_BUDGET)
+                .into_iter()
+                .map(move |range| (files, range, force))
+        });
 
-    let mut force_args = base_args.clone();
-    force_args.push(OsString::from("/F"));
-    let groups = [(&pending, &base_args), (&recompress, &force_args)];
-    let batches = groups.iter().flat_map(|&(files, args)| {
-        split_batches(files, COMMAND_LINE_BUDGET)
-            .into_iter()
-            .map(move |range| (&files[range], args))
-    });
-
-    for (batch, group_args) in batches {
+    for (files, range, force) in batches {
         if cancel.is_cancelled() {
             status = FolderStatus::Cancelled;
             break;
         }
-        let mut args = group_args.clone();
-        args.extend(batch.iter().map(|f| f.path.clone().into_os_string()));
+        let batch = &files[range.clone()];
+        let mut args: Vec<OsString> = task
+            .compact_file_args()
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        if force {
+            args.push(OsString::from("/F"));
+        }
+        args.extend(batch.iter().map(|f| f.path().into_os_string()));
 
         let mut child = match spawn_compact(&args, None, drive_idx, tx, job) {
             Ok(c) => c,
@@ -789,16 +760,14 @@ async fn run_folder_cached(
         let batch_status = folder_status(&end, acc.summary_files.is_some());
         let clean =
             matches!(end.exit, ProcessExit::Success) && !end.was_cancelled && end.new_errors == 0;
-        let keys: Vec<&str> = batch.iter().map(|f| f.key.as_str()).collect();
+        let keys: Vec<String> = batch.iter().map(ListedFile::key).collect();
         let outcomes = batch_outcomes(&keys, &reported, clean);
         acc.finish_batch();
 
-        let to_record = batch.to_vec();
+        let files = Arc::clone(files);
         let store = Arc::clone(store);
-        let algorithm = algorithm.clone();
         let recorded =
-            tokio::task::spawn_blocking(move || store.record(&to_record, &outcomes, &algorithm))
-                .await;
+            tokio::task::spawn_blocking(move || store.record(&files[range], &outcomes, alg)).await;
         if let Ok(Err(err)) = recorded
             && !record_failed
         {
@@ -820,10 +789,10 @@ async fn run_folder_cached(
         drive_label: task.drive_label.clone(),
         folder_name: task.name.clone(),
         path: task.path.clone(),
-        algorithm,
+        algorithm: task.mode.to_string(),
         files_compressed: acc.effective_files(),
         files_unchanged: unchanged,
-        directories_scanned: directories,
+        directories_scanned: scan.directories,
         original_bytes: acc.effective_original_bytes(),
         compressed_bytes: acc.effective_compressed_bytes(),
         saved_bytes: acc.effective_saved_bytes(),
@@ -1024,26 +993,37 @@ where
         (err_count, err_lines)
     });
 
-    let mut last_emit = Instant::now() - Duration::from_secs(1);
-    let emit_interval = Duration::from_millis(60);
+    // One progress event per interval at most: with file lists compact.exe prints a header line
+    // for every file, so flushing on headers sent one event (and one redraw) per file.
+    let mut next_emit = tokio::time::Instant::now();
     let mut pending_logs: VecDeque<CompactLogLine> = VecDeque::with_capacity(MAX_BATCH_LINES);
     let mut was_cancelled = false;
+    let mut last_header = String::new();
 
     if let Some(out_pipe) = stdout {
         let mut reader = BufReader::new(out_pipe);
         let mut buf = Vec::with_capacity(512);
         loop {
-            buf.clear();
             tokio::select! {
                 _ = cancel.cancelled() => {
                     was_cancelled = true;
                     break;
                 }
+                // compact.exe went quiet (large file): show what is already here.
+                _ = tokio::time::sleep_until(next_emit), if !pending_logs.is_empty() => {
+                    next_emit = tokio::time::Instant::now() + EMIT_INTERVAL;
+                    send_progress(drive_idx, tx, acc, std::mem::take(&mut pending_logs));
+                }
+                // Cut by another branch, `read_until` keeps what it read in `buf` and goes on
+                // from there: `buf` is emptied only after a whole line.
                 read_res = reader.read_until(b'\n', &mut buf) => {
                     match read_res {
-                        Ok(0) | Err(_) => break,
+                        Err(_) => break,
+                        // An unterminated last line may already be in `buf`.
+                        Ok(0) if buf.is_empty() => break,
                         Ok(_) => {
-                            let text = String::from_utf8_lossy(&buf);
+                            let line = std::mem::take(&mut buf);
+                            let text = String::from_utf8_lossy(&line);
                             let trimmed = printable(text.trim());
                             if trimmed.is_empty() {
                                 continue;
@@ -1065,24 +1045,26 @@ where
                             }
                             let kind = classify_log_kind(&parsed);
 
-                            if pending_logs.len() >= MAX_BATCH_LINES {
-                                // O(1) drop from front via VecDeque instead of O(n) Vec::remove(0)
-                                pending_logs.pop_front();
+                            // File lists repeat the header for every file: once per folder is
+                            // enough in the log.
+                            let repeated = matches!(&parsed, ParsedLine::EnteringDir(dir)
+                                if *dir == last_header);
+                            if let ParsedLine::EnteringDir(dir) = parsed {
+                                last_header = dir;
                             }
-                            pending_logs.push_back(CompactLogLine {
-                                text: trimmed.into_owned(),
-                                kind,
-                            });
+                            if !repeated {
+                                if pending_logs.len() >= MAX_BATCH_LINES {
+                                    pending_logs.pop_front();
+                                }
+                                pending_logs.push_back(CompactLogLine {
+                                    text: trimmed.into_owned(),
+                                    kind,
+                                });
+                            }
 
-                            let should_flush = matches!(
-                                parsed,
-                                ParsedLine::EnteringDir(_)
-                                    | ParsedLine::FileError(_)
-                                    | ParsedLine::SummaryRatio(_)
-                            ) || last_emit.elapsed() >= emit_interval;
-
-                            if should_flush {
-                                last_emit = Instant::now();
+                            let now = tokio::time::Instant::now();
+                            if now >= next_emit {
+                                next_emit = now + EMIT_INTERVAL;
                                 send_progress(drive_idx, tx, acc, std::mem::take(&mut pending_logs));
                             }
                         }
@@ -1350,6 +1332,90 @@ The compression ratio is 2,0 to 1.
         assert!(total_lines <= 65);
     }
 
+    /// File lists: `compact.exe` prints the folder header again for every file. One event (and one
+    /// redraw) per header flooded the interface.
+    #[tokio::test]
+    async fn repeated_headers_send_neither_events_nor_log_lines() {
+        let mut out_buf = String::new();
+        for i in 0..5_000 {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                out_buf,
+                " Compressing files in C:\\Demo\\\n\nf{i}.bin  100 : 50 = 2.0 to 1 [OK]"
+            );
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let started = Instant::now();
+        let report = execute_folder_streams(
+            0,
+            &sample_task("Demo"),
+            Some(Cursor::new(out_buf.into_bytes())),
+            Some(tokio::io::empty()),
+            &tx,
+            &CancellationToken::new(),
+            started,
+            |c| async move { (c, ProcessExit::Success) },
+        )
+        .await;
+        let allowed = started.elapsed().as_millis() / EMIT_INTERVAL.as_millis() + 2;
+
+        assert_eq!(report.files_compressed, 5_000);
+        let (mut events, mut headers) = (0u128, 0);
+        while let Ok(ev) = rx.try_recv() {
+            if let RunnerEvent::FolderProgress { log_lines, .. } = ev {
+                events += 1;
+                headers += log_lines
+                    .iter()
+                    .filter(|l| l.kind == CompactLogKind::DirHeader)
+                    .count();
+            }
+        }
+        assert!(events <= allowed, "{events} events, {allowed} allowed");
+        assert_eq!(headers, 1);
+    }
+
+    /// A quiet `compact.exe` (one huge file) must not hold back the lines already read, and a line
+    /// that arrives in pieces around that flush stays whole.
+    #[tokio::test]
+    async fn pending_lines_flush_while_the_output_is_quiet() {
+        let (mut writer, reader) = tokio::io::duplex(1024);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task = sample_task("Quiet");
+        let run = execute_folder_streams(
+            0,
+            &task,
+            Some(reader),
+            Some(tokio::io::empty()),
+            &tx,
+            &cancel,
+            Instant::now(),
+            |c| async move { (c, ProcessExit::Success) },
+        );
+        let feed = async {
+            writer
+                .write_all(b"a.bin 100 : 50 = 2.0 to 1 [OK]\nb.bin 100 : 50 = 2.0 to 1 [OK]\nc.b")
+                .await
+                .unwrap();
+            let mut seen = 0;
+            while seen < 2 {
+                if let Some(RunnerEvent::FolderProgress { live_files, .. }) = rx.recv().await {
+                    seen = live_files;
+                }
+            }
+            writer
+                .write_all(b"in 100 : 50 = 2.0 to 1 [OK]")
+                .await
+                .unwrap();
+            drop(writer);
+        };
+        let (report, ()) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run, feed) })
+                .await
+                .expect("the second line must arrive without more output");
+        assert_eq!(report.files_compressed, 3);
+    }
+
     #[tokio::test]
     async fn unavailable_drive_worker_short_circuits_cleanly() {
         let plan = DrivePlan {
@@ -1554,7 +1620,7 @@ The compression ratio is 2,0 to 1.
         assert_eq!(switched.drives[0].files_unchanged, 0);
         assert_eq!(switched.drives[0].files_compressed, 2);
         let entries = store.entries_under(&folder_key).unwrap();
-        assert_eq!(entries[&chart_key].algorithm, "XPRESS4K");
+        assert_eq!(entries[&chart_key].algorithm, Algorithm::Xpress4k);
         assert_eq!(
             entries[&chart_key].outcome,
             crate::cache::Outcome::Compressed,

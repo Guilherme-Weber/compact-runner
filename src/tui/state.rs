@@ -10,7 +10,8 @@ use crate::report::{
 };
 use crate::runner::{CompactLogKind, CompactLogLine, RunnerEvent};
 
-use super::session::{hit_test, spinner_char};
+use super::session::hit_test;
+use super::widgets::spinner_char;
 
 /// Bounded per-drive log buffer so long runs on Windows/Games never exhaust memory.
 pub const MAX_LOGS_PER_DRIVE: usize = 1_000;
@@ -312,6 +313,20 @@ impl AppState {
 
     pub fn total_folders_planned(&self) -> usize {
         self.drives.iter().map(|d| d.folders_total).sum()
+    }
+
+    /// Progress of the whole run (0..=1), each folder counting the same.
+    pub fn overall_ratio(&self) -> f64 {
+        let total = self.total_folders_planned();
+        if total == 0 {
+            return 0.0;
+        }
+        let done: f64 = self
+            .drives
+            .iter()
+            .map(|d| d.progress_ratio() * d.folders_total as f64)
+            .sum();
+        (done / total as f64).clamp(0.0, 1.0)
     }
 
     pub fn active_drive_count(&self) -> usize {
@@ -633,7 +648,7 @@ impl AppState {
         self.zoomed = false;
     }
 
-    pub const fn spinner_char(&self) -> &'static str {
+    pub fn spinner_char(&self) -> &'static str {
         spinner_char(self.spinner_tick)
     }
 }
