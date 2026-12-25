@@ -37,8 +37,7 @@ Domain terms used in the code, the configuration guide and the architecture note
 
 ## Running
 
-- **Worker**: the async task that runs one drive's folder tasks in order
-  (`spawn_drive_workers`). One worker per drive, one `compact.exe` per drive at a time; drives
+- **Worker** (`DriveWorker`): the async task that runs one drive's folder tasks in order. One worker per drive, one `compact.exe` per drive at a time; drives
   run in parallel (ADR 0001).
 - **Active run** (`ActiveRun`): the running workers, their cancellation token and the event
   stream.

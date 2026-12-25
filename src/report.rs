@@ -52,7 +52,7 @@ pub struct FolderReport {
     pub status: FolderStatus,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DriveReport {
     pub label: String,
     pub algorithm: String,
@@ -75,6 +75,28 @@ pub struct DriveReport {
     pub volume_free_delta_bytes: Option<i64>,
     pub duration_secs: f64,
     pub folders: Vec<FolderReport>,
+}
+
+impl DriveReport {
+    /// Adds a folder that ended to the drive's totals.
+    pub fn add(&mut self, folder: FolderReport) {
+        match folder.status {
+            FolderStatus::Completed => self.folders_completed += 1,
+            FolderStatus::Failed(_) => self.folders_failed += 1,
+            FolderStatus::Cancelled => self.folders_cancelled += 1,
+        }
+        for (total, part) in [
+            (&mut self.files_compressed, folder.files_compressed),
+            (&mut self.files_unchanged, folder.files_unchanged),
+            (&mut self.original_bytes, folder.original_bytes),
+            (&mut self.compressed_bytes, folder.compressed_bytes),
+            (&mut self.saved_bytes, folder.saved_bytes),
+            (&mut self.error_count, folder.error_count),
+        ] {
+            *total = total.saturating_add(part);
+        }
+        self.folders.push(folder);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

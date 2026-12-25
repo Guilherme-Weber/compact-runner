@@ -10,8 +10,9 @@
 | `i18n` | Interface language: English text marked with `tr`/`trf!` is the key into the pt-BR table; set once at start from `--language` or `language` |
 | `config` | `compact-runner.toml` schema, defaults, and validation (`deny_unknown_fields`) |
 | `discovery` | Builds one `DrivePlan` per drive: first-level folders, nested exclusions, `[[folders]]` splits, junctions, warnings. File system access goes through a trait, so planning is tested without touching disks |
-| `runner` | One async worker per drive; spawns `compact.exe`, counts subfolders for the progress bar, streams `RunnerEvent`s, builds the `FinalReport` |
+| `runner` | One async worker per drive (`DriveWorker`, which owns the event channel, cancellation, Job Object and cache of its drive); spawns `compact.exe`, counts subfolders for the progress bar, streams `RunnerEvent`s, builds the `FinalReport` |
 | `cache` | File cache (ADR 0007, ADR 0008): SQLite next to the `.exe`, the folder walk, which files are unchanged, command-line batches, and what `compact.exe` did with each file |
+| `plain` | Line output without the TUI (`--no-tui`) and the dry run: pure text, then one place that prints |
 | `parser` | Parses `compact.exe` output lines, including localized numbers (`1.048.576`, `2,0 to 1`); adds up the batches of one folder |
 | `report` | Report types, text and JSON export, byte and duration formatting |
 | `update` | Auto-updater policy: release JSON, URL and size limits, SHA-256, ZIP extraction, atomic swap |

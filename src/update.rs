@@ -211,7 +211,7 @@ where
     let package = read_package(&zip_bytes).map_err(UpdateError::Integrity)?;
     // Best effort, and before the swap: without the terminal the program still works in the
     // console it is in.
-    stage_terminal(dir, &package.terminal);
+    terminal::stage(dir, &package.terminal);
     swap_executable(dir, target_exe, &package.exe).map_err(UpdateError::Install)?;
 
     Ok(PendingRestart {
@@ -390,31 +390,6 @@ fn terminal_rel_path(name: &str) -> Option<&str> {
             .split('/')
             .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']));
     (safe && !rel.starts_with("settings/")).then_some(rel)
-}
-
-/// Writes a new portable terminal to `terminal.new\`, unless the same version is already in use.
-fn stage_terminal(dir: &Path, files: &[(String, Vec<u8>)]) {
-    let Some((_, version)) = files.iter().find(|(rel, _)| rel == terminal::VERSION_FILE) else {
-        return;
-    };
-    if terminal::is_installed(dir, &String::from_utf8_lossy(version)) {
-        return;
-    }
-    let staged = dir.join(terminal::STAGED_DIR);
-    let _ = std::fs::remove_dir_all(&staged);
-    let write_all = || -> std::io::Result<()> {
-        for (rel, bytes) in files {
-            let path = staged.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(path, bytes)?;
-        }
-        Ok(())
-    };
-    if write_all().is_err() {
-        let _ = std::fs::remove_dir_all(&staged);
-    }
 }
 
 fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
@@ -629,8 +604,8 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("compact_stage_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        stage_terminal(&dir, &package.terminal);
-        let staged = dir.join(terminal::STAGED_DIR);
+        terminal::stage(&dir, &package.terminal);
+        let staged = dir.join("terminal.new");
         assert_eq!(
             std::fs::read(staged.join("a").join("b.png")).unwrap(),
             b"9.9"

@@ -24,13 +24,13 @@ const WT_ZIP_SHA256: &str = "273d6f1502eca1b5bd95c43f5d4d7ec72cc503df340102f8659
 pub const TERMINAL_DIR: &str = "terminal";
 /// Where the updater leaves a new copy: the running terminal cannot be replaced, so the next start
 /// swaps the folders ([`activate_staged`]).
-pub const STAGED_DIR: &str = "terminal.new";
+const STAGED_DIR: &str = "terminal.new";
 const RETIRED_DIR: &str = "terminal.old";
 const TERMINAL_EXE: &str = "WindowsTerminal.exe";
 /// Marker that makes Windows Terminal keep its settings in its own folder.
 const PORTABLE_MARKER: &str = ".portable";
 /// Version stamp written by the packaging script.
-pub const VERSION_FILE: &str = "VERSION";
+const VERSION_FILE: &str = "VERSION";
 const PROFILE_GUID: &str = "{7d1f0c52-3b8e-4a51-9d43-7c0000000002}";
 /// Set on the relaunched process: it never tries to relaunch again.
 const RELAUNCH_ENV: &str = "COMPACT_RUNNER_RELAUNCHED";
@@ -190,11 +190,36 @@ fn is_complete(dir: &Path) -> bool {
 }
 
 /// `true` when the terminal in `app_dir` is complete and its `VERSION` is `version`.
-pub fn is_installed(app_dir: &Path, version: &str) -> bool {
+fn is_installed(app_dir: &Path, version: &str) -> bool {
     let dir = app_dir.join(TERMINAL_DIR);
     is_complete(&dir)
         && std::fs::read_to_string(dir.join(VERSION_FILE))
             .is_ok_and(|found| found.trim() == version.trim())
+}
+
+/// Writes a new portable terminal to `terminal.new\`, unless the same version is already in use.
+pub fn stage(dir: &Path, files: &[(String, Vec<u8>)]) {
+    let Some((_, version)) = files.iter().find(|(rel, _)| rel == VERSION_FILE) else {
+        return;
+    };
+    if is_installed(dir, &String::from_utf8_lossy(version)) {
+        return;
+    }
+    let staged = dir.join(STAGED_DIR);
+    let _ = std::fs::remove_dir_all(&staged);
+    let write_all = || -> std::io::Result<()> {
+        for (rel, bytes) in files {
+            let path = staged.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, bytes)?;
+        }
+        Ok(())
+    };
+    if write_all().is_err() {
+        let _ = std::fs::remove_dir_all(&staged);
+    }
 }
 
 /// Puts in place the terminal a past update left in [`STAGED_DIR`]. A folder in use (another
