@@ -203,6 +203,15 @@ pub fn parse_localized_u64(token: &str) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
+/// Splits a line `compact.exe` writes to stderr, `<file name>: <reason>`, into name and reason. The
+/// name has no folder. `None` for a line about no file (`Out of memory.`).
+pub fn parse_failure_line(line: &str) -> Option<(&str, &str)> {
+    // A file name cannot contain `:`, so the first one ends it.
+    let (name, reason) = line.trim().split_once(": ")?;
+    let (name, reason) = (name.trim(), reason.trim());
+    (!name.is_empty() && !reason.is_empty()).then_some((name, reason))
+}
+
 /// Totals of the `compact.exe` batches already finished for one folder (file-list mode, used by
 /// the file cache: one folder can take several `compact.exe` calls).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -488,6 +497,25 @@ b.txt [OK]
 
         acc.add_external_errors(3);
         assert_eq!(acc.error_count, 3);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::parse_failure_line;
+
+    #[test]
+    fn failure_lines_split_into_name_and_reason() {
+        assert_eq!(
+            parse_failure_line("locked excl.txt: The process cannot access the file: in use.\r\n"),
+            Some((
+                "locked excl.txt",
+                "The process cannot access the file: in use."
+            ))
+        );
+        assert_eq!(parse_failure_line("Out of memory."), None);
+        assert_eq!(parse_failure_line(": Access is denied."), None);
+        assert_eq!(parse_failure_line("a.txt: "), None);
     }
 }
 

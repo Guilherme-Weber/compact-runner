@@ -343,6 +343,7 @@ mod tests {
                 saved_bytes: 2048,
                 compression_ratio: 2.0,
                 error_count: 1,
+                errors: Vec::new(),
                 duration_secs: 5.0,
                 status,
             },

@@ -784,21 +784,42 @@ impl EncodeWideLen for OsStr {
     }
 }
 
+/// File name of a [`ListedFile::key`].
+pub fn file_name_of(key: &str) -> &str {
+    key.rsplit('\\').next().unwrap_or(key)
+}
+
+/// Keys of the file names `compact.exe` reported as failed, for [`batch_outcomes`]. `None` when a
+/// name is not in the batch: the error cannot be tied to a file, so silence proves nothing.
+/// `compact.exe` gives no folder, so every file of the batch with a failed name counts as failed.
+pub fn failed_names<'a>(
+    keys: &[String],
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<HashSet<String>> {
+    let known: HashSet<&str> = keys.iter().map(|k| file_name_of(k)).collect();
+    names
+        .into_iter()
+        .map(|name| name_key(OsStr::new(name)))
+        .map(|name| known.contains(name.as_str()).then_some(name))
+        .collect()
+}
+
 /// Outcome of each file of a batch from what `compact.exe` printed. `reported` maps the key of
 /// each file it printed to `(original, compressed)` bytes. A file it did not print was skipped
-/// as already compressed, but only a clean batch (no error, not cancelled, exit code 0) vouches
-/// for that: otherwise the file is not recorded and goes again next run.
+/// as already compressed, unless its name is in `failed` ([`failed_names`]). With `None` the batch
+/// vouches for no silent file: those are not recorded and go again next run.
 pub fn batch_outcomes(
     keys: &[String],
     reported: &HashMap<String, (u64, u64)>,
-    clean: bool,
+    failed: Option<&HashSet<String>>,
 ) -> Vec<Option<Outcome>> {
     keys.iter()
         .map(|key| match reported.get(key) {
             Some(&(original, compressed)) if compressed < original => Some(Outcome::Compressed),
             Some(_) => Some(Outcome::Incompressible),
-            None if clean => Some(Outcome::AlreadyCompressed),
-            None => None,
+            None => failed
+                .filter(|names| !names.contains(file_name_of(key)))
+                .map(|_| Outcome::AlreadyCompressed),
         })
         .collect()
 }
@@ -1111,14 +1132,25 @@ mod tests {
         .collect();
         let keys = [r"c:\x\text.log", r"c:\x\song.ogg", r"c:\x\done.bin"].map(str::to_owned);
         assert_eq!(
-            batch_outcomes(&keys, &reported, true),
+            batch_outcomes(&keys, &reported, Some(&HashSet::new())),
             vec![
                 Some(Outcome::Compressed),
                 Some(Outcome::Incompressible),
                 Some(Outcome::AlreadyCompressed),
             ]
         );
-        assert_eq!(batch_outcomes(&keys, &reported, false)[2], None);
+        assert_eq!(batch_outcomes(&keys, &reported, None)[2], None);
+    }
+
+    #[test]
+    fn a_failed_file_does_not_taint_the_rest_of_the_batch() {
+        let keys = [r"c:\x\done.bin", r"c:\x\locked.db", r"c:\y\locked.db"].map(str::to_owned);
+        let failed = failed_names(&keys, ["Locked.db"]);
+        assert_eq!(
+            batch_outcomes(&keys, &HashMap::new(), failed.as_ref()),
+            vec![Some(Outcome::AlreadyCompressed), None, None]
+        );
+        assert_eq!(failed_names(&keys, ["Locked.db", "other.db"]), None);
     }
 
     #[test]

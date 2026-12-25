@@ -141,4 +141,4 @@ The title of a drive's log box shows the drive's algorithm and the running folde
 
 ## Reports
 
-At the end of a run the final report lists, per drive and per folder, the files processed, the space saved by `compact.exe`, the change in free space measured on the volume, errors, and duration. `--export <file>` writes it as JSON when the extension is `.json` and as text otherwise. JSON timestamps are RFC 3339 with the local offset (`2026-12-10T14:03:11-03:00`).
+At the end of a run the final report lists, per drive and per folder, the files processed, the space saved by `compact.exe`, the change in free space measured on the volume, errors, and duration. Errors are grouped by reason (the message of `compact.exe`, usually a file another program has open for writing) with the first files of each. `--export <file>` writes it as JSON when the extension is `.json` and as text otherwise. JSON timestamps are RFC 3339 with the local offset (`2026-12-10T14:03:11-03:00`).

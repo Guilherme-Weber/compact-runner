@@ -384,6 +384,8 @@ const PT_BR: &[(&str, &str)] = &[
         " TOP FOLDERS BY SPACE SAVED:",
         " TOP PASTAS COM MAIOR ECONOMIA DE ESPAÇO:",
     ),
+    (" ERRORS BY REASON:", " ERROS POR MOTIVO:"),
+    ("... and {0} more", "... e mais {0}"),
     ("({0}x, {1} files, {2})", "({0}x, {1} arqs, {2})"),
     (
         "Could not serialize the report as JSON",
