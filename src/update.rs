@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 use crate::config::validate_update_repo;
 use crate::i18n::{tr, trf};
 use crate::terminal;
+use crate::winhttp::HttpResponse;
 
 const EXE_NAME_IN_ZIP: &str = "compact-runner.exe";
 const OLD_SUFFIX: &str = ".compact-runner-old";
@@ -427,7 +428,7 @@ fn swap_executable(dir: &Path, target_exe: &Path, new_bytes: &[u8]) -> Result<()
 // -----------------------------------------------------------------------------
 // HTTPS-only, manual redirect loop up to 5 hops (transport in `crate::winhttp`)
 
-pub(crate) fn split_https_url(url: &str) -> Result<(&str, &str), String> {
+fn split_https_url(url: &str) -> Result<(&str, &str), String> {
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| trf!("URL is not HTTPS: {0}", url))?;
@@ -438,12 +439,7 @@ pub(crate) fn split_https_url(url: &str) -> Result<(&str, &str), String> {
     Ok((host, path))
 }
 
-pub(crate) struct HttpResponse {
-    pub(crate) status: u32,
-    pub(crate) location: Option<String>,
-    pub(crate) body: Vec<u8>,
-}
-
+/// `fetch_once` gets the host and the path of a URL already checked here, on every hop.
 fn follow_redirects<F>(
     url: &str,
     max_bytes: usize,
@@ -452,11 +448,18 @@ fn follow_redirects<F>(
     mut fetch_once: F,
 ) -> Result<Vec<u8>, String>
 where
-    F: FnMut(&str, usize, Duration, bool) -> Result<HttpResponse, String>,
+    F: FnMut(&str, &str, usize, Duration, bool) -> Result<HttpResponse, String>,
 {
     let mut current = url.to_owned();
     for hop in 0..=5 {
-        let resp = fetch_once(&current, max_bytes, timeout, github_api_headers && hop == 0)?;
+        let (host, path) = split_https_url(&current)?;
+        let resp = fetch_once(
+            host,
+            path,
+            max_bytes,
+            timeout,
+            github_api_headers && hop == 0,
+        )?;
         match resp.status {
             200 => return Ok(resp.body),
             300..=399 => {
@@ -649,8 +652,8 @@ mod tests {
             1024,
             CHECK_TIMEOUT,
             true,
-            |url, _, _, gh_headers| {
-                seen.push((url.to_owned(), gh_headers));
+            |host, path, _, _, gh_headers| {
+                seen.push((format!("{host}{path}"), gh_headers));
                 if seen.len() == 1 {
                     Ok(HttpResponse {
                         status: 302,
@@ -671,19 +674,24 @@ mod tests {
         assert_eq!(
             seen,
             vec![
-                (
-                    "https://api.github.com/repos/a/b/releases/latest".to_owned(),
-                    true
-                ),
-                (
-                    "https://objects.githubusercontent.com/pkg.zip".to_owned(),
-                    false
-                ),
+                ("api.github.com/repos/a/b/releases/latest".to_owned(), true),
+                ("objects.githubusercontent.com/pkg.zip".to_owned(), false),
             ]
         );
 
+        let downgrade =
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
+                Ok(HttpResponse {
+                    status: 302,
+                    location: Some("http://a/b".to_owned()),
+                    body: Vec::new(),
+                })
+            })
+            .unwrap_err();
+        assert!(downgrade.contains("not HTTPS"), "{downgrade}");
+
         let missing_loc =
-            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
                 Ok(HttpResponse {
                     status: 301,
                     location: None,
@@ -693,24 +701,26 @@ mod tests {
             .unwrap_err();
         assert!(missing_loc.contains("Location"));
 
-        let too_many = follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
-            Ok(HttpResponse {
-                status: 302,
-                location: Some("https://a/next".to_owned()),
-                body: Vec::new(),
+        let too_many =
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
+                Ok(HttpResponse {
+                    status: 302,
+                    location: Some("https://a/next".to_owned()),
+                    body: Vec::new(),
+                })
             })
-        })
-        .unwrap_err();
+            .unwrap_err();
         assert!(too_many.contains("redirects"));
 
-        let http_err = follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _| {
-            Ok(HttpResponse {
-                status: 404,
-                location: None,
-                body: Vec::new(),
+        let http_err =
+            follow_redirects("https://a/b", 64, CHECK_TIMEOUT, false, |_, _, _, _, _| {
+                Ok(HttpResponse {
+                    status: 404,
+                    location: None,
+                    body: Vec::new(),
+                })
             })
-        })
-        .unwrap_err();
+            .unwrap_err();
         assert_eq!(http_err, "HTTP 404");
     }
 

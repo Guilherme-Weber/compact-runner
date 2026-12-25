@@ -44,7 +44,7 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Uma pasta com falha mostrava `compact.exe returned code Some(1)`; agora mostra `code 1`.
 - A caixa de log de uma unidade mostrava só o algoritmo da unidade, então uma pasta compactada em
   `LZX` por uma regra `[[folders]]` parecia `XPRESS4K` no `C:`. O título agora acrescenta o
-  algoritmo da pasta quando ele é diferente (`C: XPRESS4K [RUN] · Modding · LZX`).
+  algoritmo da pasta quando ele é diferente (`C: XPRESS4K [RUN] · Games · LZX`).
 
 ## [0.3.1] - 2026-12-20
 

@@ -43,7 +43,7 @@ All notable changes to the project. The format is based on
 - A failed folder showed `compact.exe returned code Some(1)`; it now shows `code 1`.
 - A drive's log box showed only the drive's algorithm, so a folder compressed with `LZX` by a
   `[[folders]]` rule looked like `XPRESS4K` on `C:`. The title now adds the folder's algorithm
-  when it differs (`C: XPRESS4K [RUN] · Modding · LZX`).
+  when it differs (`C: XPRESS4K [RUN] · Games · LZX`).
 
 ## [0.3.1] - 2026-12-20
 

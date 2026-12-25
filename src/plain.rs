@@ -206,13 +206,6 @@ pub async fn run(
     let mut ctrl_c_armed = true;
 
     loop {
-        if run.is_finished() {
-            while let Some(ev) = run.try_recv_event() {
-                print_event(&ev);
-            }
-            break;
-        }
-
         tokio::select! {
             _ = &mut ctrl_c, if ctrl_c_armed => {
                 ctrl_c_armed = false;
@@ -228,12 +221,7 @@ pub async fn run(
             step = run.next_step() => {
                 match step {
                     RunStep::Event(ev) => print_event(&ev),
-                    RunStep::AllWorkersDone => {
-                        while let Some(ev) = run.try_recv_event() {
-                            print_event(&ev);
-                        }
-                        break;
-                    }
+                    RunStep::AllWorkersDone => break,
                 }
             }
         }
@@ -302,6 +290,7 @@ fn event_line(ev: &RunnerEvent, now: &str) -> Option<Line> {
             Line::Err(trf!("[{0}] WARNING {1}", now, printable(message)))
         }
         RunnerEvent::DriveStarted { .. }
+        | RunnerEvent::Info { .. }
         | RunnerEvent::FolderDirCount { .. }
         | RunnerEvent::FolderProgress { .. } => return None,
     })

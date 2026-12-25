@@ -15,7 +15,11 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::update::{HttpResponse, split_https_url};
+pub(crate) struct HttpResponse {
+    pub(crate) status: u32,
+    pub(crate) location: Option<String>,
+    pub(crate) body: Vec<u8>,
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -33,12 +37,12 @@ impl Drop for WinHttpHandle {
 }
 
 pub(crate) fn get_once(
-    url: &str,
+    host: &str,
+    path: &str,
     max_bytes: usize,
     timeout: Duration,
     github_api_headers: bool,
 ) -> Result<HttpResponse, String> {
-    let (host, path) = split_https_url(url)?;
     let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
     let agent = wide(concat!("compact-runner/", env!("CARGO_PKG_VERSION")));
     let (h, p, get) = (wide(host), wide(path), wide("GET"));
@@ -82,7 +86,10 @@ pub(crate) fn get_once(
         )
     });
     if req.0.is_null() {
-        return Err(format!("{url}: {}", windows::core::Error::from_thread()));
+        return Err(format!(
+            "https://{host}{path}: {}",
+            windows::core::Error::from_thread()
+        ));
     }
 
     let disable_redirects = WINHTTP_DISABLE_REDIRECTS.to_le_bytes();

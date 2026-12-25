@@ -242,9 +242,6 @@ pub async fn run_tui(
                             }
                         }
                         RunStep::AllWorkersDone => {
-                            while let Some(next_ev) = run.try_recv_event() {
-                                app.apply_event(next_ev);
-                            }
                             app.set_final_report(run.build_report(false));
                             if exit_when_done {
                                 should_exit = true;

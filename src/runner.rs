@@ -18,7 +18,7 @@ use crate::cache::{
     split_batches,
 };
 use crate::config::{Algorithm, normalize_path_key};
-use crate::discovery::{CompactMode, DrivePlan, FolderTask, count_subdirectories_incremental};
+use crate::discovery::{CompactMode, DrivePlan, FolderTask, is_reparse_point};
 use crate::i18n::{tr, trf};
 use crate::parser::{FolderParseAccumulator, ParsedLine};
 use crate::platform::{ChildJobObject, query_disk_space, system_program_path};
@@ -53,6 +53,16 @@ pub struct CompactLogLine {
     pub kind: CompactLogKind,
 }
 
+/// What the running folder has done so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FolderMetrics {
+    /// Folders visited, or files with a file list.
+    pub items_visited: u64,
+    pub files: u64,
+    pub saved_bytes: u64,
+    pub errors: u64,
+}
+
 /// Real-time events emitted by per-drive workers to the TUI or plain-text printer.
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
@@ -75,15 +85,15 @@ pub enum RunnerEvent {
     },
     FolderProgress {
         drive_idx: usize,
-        current_subdir: String,
-        last_file: String,
-        live_dirs_visited: u64,
-        live_files: u64,
-        live_saved_bytes: u64,
-        live_errors: u64,
+        metrics: FolderMetrics,
         log_lines: VecDeque<CompactLogLine>,
     },
     /// Non-fatal problem worth showing to the user (TUI log box and `--no-tui` output).
+    /// One informational line for the drive's log.
+    Info {
+        drive_idx: usize,
+        text: String,
+    },
     Warning {
         drive_idx: usize,
         message: String,
@@ -155,16 +165,23 @@ impl ActiveRun {
         self.workers_finished
     }
 
+    /// An event already waiting, to draw a burst in one frame.
     pub fn try_recv_event(&mut self) -> Option<RunnerEvent> {
         self.rx.try_recv().ok()
     }
 
-    /// Advances the run by yielding the next worker event or signaling once all workers finish.
+    /// Next worker event, or `AllWorkersDone` once the workers ended and every event was
+    /// delivered.
     pub async fn next_step(&mut self) -> RunStep {
-        if self.workers_finished {
-            return RunStep::AllWorkersDone;
-        }
         loop {
+            // A worker sends its events before it ends: with none left, the queue is final.
+            if self.workers_finished || self.workers.is_empty() {
+                if let Some(ev) = self.try_recv_event() {
+                    return RunStep::Event(Box::new(ev));
+                }
+                self.workers_finished = true;
+                return RunStep::AllWorkersDone;
+            }
             tokio::select! {
                 maybe_ev = self.rx.recv(), if !self.rx_closed => {
                     match maybe_ev {
@@ -177,10 +194,6 @@ impl ActiveRun {
                         && let Some(slot) = self.collected.get_mut(idx)
                     {
                         *slot = Some(report);
-                    }
-                    if self.workers.is_empty() {
-                        self.workers_finished = true;
-                        return RunStep::AllWorkersDone;
                     }
                 }
             }
@@ -273,13 +286,11 @@ impl DriveWorker {
         self.warn(trf!("File cache: {0}", err));
     }
 
-    /// One informational line in the drive's log box.
     fn info(&self, text: String) {
-        let line = CompactLogLine {
+        self.emit(RunnerEvent::Info {
+            drive_idx: self.drive_idx,
             text,
-            kind: CompactLogKind::Info,
-        };
-        self.send_progress(&FolderParseAccumulator::default(), VecDeque::from([line]));
+        });
     }
 
     async fn run(self, plan: DrivePlan) -> DriveReport {
@@ -712,12 +723,12 @@ impl DriveWorker {
     fn send_progress(&self, acc: &FolderParseAccumulator, log_lines: VecDeque<CompactLogLine>) {
         self.emit(RunnerEvent::FolderProgress {
             drive_idx: self.drive_idx,
-            current_subdir: acc.current_subdir.clone(),
-            last_file: acc.last_file.clone(),
-            live_dirs_visited: acc.live_dirs_visited,
-            live_files: acc.effective_files(),
-            live_saved_bytes: acc.effective_saved_bytes(),
-            live_errors: acc.error_count,
+            metrics: FolderMetrics {
+                items_visited: acc.live_dirs_visited,
+                files: acc.effective_files(),
+                saved_bytes: acc.effective_saved_bytes(),
+                errors: acc.error_count,
+            },
             log_lines,
         });
     }
@@ -884,6 +895,56 @@ impl DriveWorker {
     }
 }
 
+/// Iteratively counts `root` plus all non-reparse subdirectories below it (matching `compact /S`).
+///
+/// Runs without recursion (stack-safe on deep trees), checks `cancel` frequently, and invokes
+/// `on_progress` periodically so the UI can show live totals while scanning huge trees.
+fn count_subdirectories_incremental(
+    root: &Path,
+    cancel: &CancellationToken,
+    mut on_progress: impl FnMut(u64),
+) -> u64 {
+    if !root.is_dir() {
+        return 0;
+    }
+
+    let mut stack = vec![root.to_path_buf()];
+    let mut count: u64 = 1; // `compact /S` counts the root folder itself as directory #1
+    let mut last_emit = Instant::now();
+    let emit_every = Duration::from_millis(100);
+    let mut checks: u32 = 0;
+
+    while let Some(dir) = stack.pop() {
+        checks = checks.wrapping_add(1);
+        if checks.is_multiple_of(32) && cancel.is_cancelled() {
+            return count;
+        }
+
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_point(&meta) || !meta.is_dir() {
+                continue;
+            }
+            count = count.saturating_add(1);
+            stack.push(path);
+        }
+
+        if last_emit.elapsed() >= emit_every {
+            last_emit = Instant::now();
+            on_progress(count);
+        }
+    }
+
+    count
+}
+
 /// Report of a folder from what was parsed of `compact.exe`'s output.
 fn folder_report(
     task: &FolderTask,
@@ -994,6 +1055,22 @@ mod tests {
             force: false,
             recursive: true,
         }
+    }
+
+    #[test]
+    fn count_subdirectories_counts_root_and_nested_children() {
+        let base = std::env::temp_dir().join(format!("compact_count_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("a").join("b")).unwrap();
+        std::fs::create_dir_all(base.join("c")).unwrap();
+        std::fs::write(base.join("file.txt"), b"hello").unwrap();
+
+        let cancel = CancellationToken::new();
+        let total = count_subdirectories_incremental(&base, &cancel, |_| {});
+        let _ = std::fs::remove_dir_all(&base);
+
+        // base + a + a/b + c = 4 directories (file.txt ignored)
+        assert_eq!(total, 4);
     }
 
     #[tokio::test]
@@ -1111,10 +1188,8 @@ The compression ratio is 2,0 to 1.
         let cancel_trigger = cancel.clone();
         let watcher = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
-                if let RunnerEvent::FolderProgress {
-                    live_dirs_visited: 1,
-                    ..
-                } = ev
+                if let RunnerEvent::FolderProgress { metrics, .. } = ev
+                    && metrics.items_visited == 1
                 {
                     cancel_trigger.cancel();
                     return;
@@ -1230,11 +1305,8 @@ The compression ratio is 2,0 to 1.
             .await;
         let mut visited = 0;
         while let Ok(ev) = rx.try_recv() {
-            if let RunnerEvent::FolderProgress {
-                live_dirs_visited, ..
-            } = ev
-            {
-                visited = live_dirs_visited;
+            if let RunnerEvent::FolderProgress { metrics, .. } = ev {
+                visited = metrics.items_visited;
             }
         }
         assert_eq!(visited, 50);
@@ -1261,8 +1333,8 @@ The compression ratio is 2,0 to 1.
                 .unwrap();
             let mut seen = 0;
             while seen < 2 {
-                if let Some(RunnerEvent::FolderProgress { live_files, .. }) = rx.recv().await {
-                    seen = live_files;
+                if let Some(RunnerEvent::FolderProgress { metrics, .. }) = rx.recv().await {
+                    seen = metrics.files;
                 }
             }
             writer
@@ -1353,16 +1425,8 @@ The compression ratio is 2,0 to 1.
                 log_counts[drive_idx] += log_lines.len();
             }
         };
-        loop {
-            match run.next_step().await {
-                RunStep::Event(ev) => count_event(*ev),
-                RunStep::AllWorkersDone => {
-                    while let Some(ev) = run.try_recv_event() {
-                        count_event(ev);
-                    }
-                    break;
-                }
-            }
+        while let RunStep::Event(ev) = run.next_step().await {
+            count_event(*ev);
         }
 
         let final_report = run.build_report(false);
@@ -1382,12 +1446,7 @@ The compression ratio is 2,0 to 1.
     async fn run_to_end(plans: Vec<DrivePlan>, cache: &CacheOptions) -> FinalReport {
         let job = Arc::new(ChildJobObject::new().unwrap());
         let mut run = ActiveRun::start(plans, true, &job, cache);
-        loop {
-            if let RunStep::AllWorkersDone = run.next_step().await {
-                while run.try_recv_event().is_some() {}
-                break;
-            }
-        }
+        while !matches!(run.next_step().await, RunStep::AllWorkersDone) {}
         run.build_report(false)
     }
 

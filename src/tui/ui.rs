@@ -11,7 +11,7 @@ use crate::report::{format_bytes, format_duration, format_signed_bytes};
 use crate::runner::{CompactLogKind, CompactLogLine};
 
 use super::session::{MIN_HEIGHT, MIN_WIDTH, admin_badge, render_too_small};
-use super::state::{ActiveView, AppState, DriveRunStatus, DriveUiState};
+use super::state::{ActiveFolder, ActiveView, AppState, DriveRunStatus, DriveUiState};
 use super::theme::Theme;
 use super::widgets::{bold, key_hints, meter, panel, selected};
 
@@ -160,13 +160,13 @@ fn render_pane_tab_strip(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// ` · Modding`, or ` · Modding · LZX` when a `[[folders]]` rule gives the folder another
+/// ` · Games`, or ` · Games · LZX` when a `[[folders]]` rule gives the folder another
 /// algorithm than the drive's (the drive's algorithm is already in the title).
 fn folder_title_part(drive: &DriveUiState) -> String {
-    match (&drive.current_folder, &drive.current_folder_algorithm) {
-        (Some(name), Some(alg)) if *alg != drive.algorithm => format!(" · {name} · {alg}"),
-        (Some(name), _) => format!(" · {name}"),
-        (None, _) => String::new(),
+    match &drive.active_folder {
+        Some(f) if f.algorithm != drive.algorithm => format!(" · {} · {}", f.name, f.algorithm),
+        Some(f) => format!(" · {}", f.name),
+        None => String::new(),
     }
 }
 
@@ -389,8 +389,8 @@ fn render_run_status_panel(frame: &mut Frame<'_>, area: Rect, state: &AppState, 
         let pct = (ratio * 100.0).round() as u16;
 
         let tag = status_short_tag(d.status);
-        let detail = match (&d.current_folder, d.status) {
-            (Some(name), _) => match d.subdir_progress_label() {
+        let detail = match (&d.active_folder, d.status) {
+            (Some(ActiveFolder { name, .. }), _) => match d.subdir_progress_label() {
                 Some(sub) => trf!("Folder: {0} ({1})", name, sub),
                 None => trf!("Folder: {0}", name),
             },
@@ -692,7 +692,7 @@ mod tests {
 
     use crate::config::Algorithm;
     use crate::discovery::{CompactMode, DrivePlan, FolderTask, RunMode};
-    use crate::runner::{CompactLogKind, CompactLogLine, RunnerEvent};
+    use crate::runner::{CompactLogKind, CompactLogLine, FolderMetrics, RunnerEvent};
 
     use super::*;
 
@@ -703,12 +703,18 @@ mod tests {
         let mut app = four_drive_state();
         let drive = &mut app.drives[0];
         assert_eq!(drive.algorithm, "XPRESS4K");
-        drive.current_folder = Some("Modding".to_owned());
-        drive.current_folder_algorithm = Some("LZX".to_owned());
-        assert_eq!(folder_title_part(drive), " · Modding · LZX");
-        drive.current_folder_algorithm = Some("XPRESS4K".to_owned());
-        assert_eq!(folder_title_part(drive), " · Modding");
-        drive.current_folder = None;
+        let folder = |algorithm: &str| {
+            Some(ActiveFolder {
+                name: "Games".to_owned(),
+                algorithm: algorithm.to_owned(),
+                ..ActiveFolder::default()
+            })
+        };
+        drive.active_folder = folder("LZX");
+        assert_eq!(folder_title_part(drive), " · Games · LZX");
+        drive.active_folder = folder("XPRESS4K");
+        assert_eq!(folder_title_part(drive), " · Games");
+        drive.active_folder = None;
         assert_eq!(folder_title_part(drive), "");
     }
 
@@ -770,12 +776,12 @@ mod tests {
         });
         app.apply_event(RunnerEvent::FolderProgress {
             drive_idx: 0,
-            current_subdir: r"C:\FolderA\".to_owned(),
-            last_file: "sample.bin".to_owned(),
-            live_dirs_visited: 3,
-            live_files: 1,
-            live_saved_bytes: 524_288,
-            live_errors: 0,
+            metrics: FolderMetrics {
+                items_visited: 3,
+                files: 1,
+                saved_bytes: 524_288,
+                errors: 0,
+            },
             log_lines: VecDeque::from([CompactLogLine {
                 text: "sample.bin 1048576 : 524288 = 2,0 to 1 [OK]".to_owned(),
                 kind: CompactLogKind::FileOk,
@@ -1024,12 +1030,12 @@ mod tests {
             }
             app.apply_event(RunnerEvent::FolderProgress {
                 drive_idx: i,
-                current_subdir: sub,
-                last_file: "asset_05.pak".to_owned(),
-                live_dirs_visited: visited,
-                live_files: visited * 37,
-                live_saved_bytes: visited * 9_437_184,
-                live_errors: 0,
+                metrics: FolderMetrics {
+                    items_visited: visited,
+                    files: visited * 37,
+                    saved_bytes: visited * 9_437_184,
+                    errors: 0,
+                },
                 log_lines: log,
             });
         }
