@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 
 use crate::discovery::DrivePlan;
@@ -10,7 +13,7 @@ use crate::report::{
 };
 use crate::runner::{CompactLogKind, CompactLogLine, FolderMetrics, RunnerEvent};
 
-use super::session::hit_test;
+use super::session::{hit_test, lower_code};
 use super::widgets::spinner_char;
 
 /// Bounded per-drive log buffer so long runs on Windows/Games never exhaust memory.
@@ -255,6 +258,17 @@ pub struct AppState {
     pub spinner_tick: usize,
 }
 
+/// What a key asks of the terminal, the run or the disk: `AppState` only changes itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UiEffect {
+    None,
+    CancelRun,
+    Exit,
+    CycleTheme,
+    SetMouse(bool),
+    SaveReport,
+}
+
 impl AppState {
     pub fn new(plans: &[DrivePlan], elevated: bool) -> Self {
         let drives: Vec<DriveUiState> = plans.iter().map(DriveUiState::from_plan).collect();
@@ -378,17 +392,17 @@ impl AppState {
         }
     }
 
-    pub fn focus_drive(&mut self, idx: usize) {
+    fn focus_drive(&mut self, idx: usize) {
         if self.visible_drive_indices().contains(&idx) {
             self.focused_drive = idx;
         }
     }
 
-    pub fn focus_next(&mut self) {
+    fn focus_next(&mut self) {
         self.cycle_focus(true);
     }
 
-    pub fn focus_prev(&mut self) {
+    fn focus_prev(&mut self) {
         self.cycle_focus(false);
     }
 
@@ -410,7 +424,7 @@ impl AppState {
         self.focused_drive = visible[next];
     }
 
-    pub fn scroll_up(&mut self, step: usize) {
+    fn scroll_up(&mut self, step: usize) {
         match self.active_view {
             ActiveView::LiveBoxes => {
                 if let Some(d) = self.drives.get_mut(self.focused_drive) {
@@ -423,7 +437,7 @@ impl AppState {
         }
     }
 
-    pub fn scroll_down(&mut self, step: usize) {
+    fn scroll_down(&mut self, step: usize) {
         match self.active_view {
             ActiveView::LiveBoxes => {
                 if let Some(d) = self.drives.get_mut(self.focused_drive) {
@@ -436,7 +450,7 @@ impl AppState {
         }
     }
 
-    pub fn jump_top(&mut self) {
+    fn jump_top(&mut self) {
         match self.active_view {
             ActiveView::LiveBoxes => {
                 if let Some(d) = self.drives.get_mut(self.focused_drive) {
@@ -447,13 +461,13 @@ impl AppState {
         }
     }
 
-    pub fn resume_follow(&mut self) {
+    fn resume_follow(&mut self) {
         if let Some(d) = self.drives.get_mut(self.focused_drive) {
             d.resume_follow();
         }
     }
 
-    pub fn toggle_zoom(&mut self) {
+    fn toggle_zoom(&mut self) {
         if self.active_view == ActiveView::LiveBoxes {
             self.zoomed = !self.zoomed;
         }
@@ -466,8 +480,107 @@ impl AppState {
         };
     }
 
-    pub fn drive_at(&self, col: u16, row: u16) -> Option<usize> {
+    fn drive_at(&self, col: u16, row: u16) -> Option<usize> {
         hit_test(&self.drive_rects, col, row)
+    }
+
+    /// First request cancels the run; the next one, or one after the run ended, exits.
+    pub(super) fn request_stop(&mut self) -> UiEffect {
+        if self.all_done || self.cancelling {
+            UiEffect::Exit
+        } else {
+            self.cancelling = true;
+            UiEffect::CancelRun
+        }
+    }
+
+    /// Applies a key (Caps Lock does not matter, except for `G`). Returns whether the screen
+    /// changed and what the run loop must do.
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> (bool, UiEffect) {
+        if key.kind != KeyEventKind::Press {
+            return (false, UiEffect::None);
+        }
+        let code = lower_code(key.code);
+        if code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return (true, self.request_stop());
+        }
+        if self.show_help {
+            let close = matches!(code, KeyCode::Esc | KeyCode::Char('?' | 'q'));
+            self.show_help = !close;
+            return (close, UiEffect::None);
+        }
+        // Uppercase `G` follows the end; lowercase `g` jumps to the top.
+        if key.code == KeyCode::Char('G') {
+            self.resume_follow();
+            return (true, UiEffect::None);
+        }
+
+        match code {
+            KeyCode::Char('?') => self.show_help = true,
+            KeyCode::Esc => {
+                if self.zoomed {
+                    self.zoomed = false;
+                } else if self.all_done {
+                    return (true, UiEffect::Exit);
+                } else if self.active_view == ActiveView::SummaryReport {
+                    self.active_view = ActiveView::LiveBoxes;
+                } else {
+                    return (false, UiEffect::None);
+                }
+            }
+            KeyCode::Char('q') => return (true, self.request_stop()),
+            KeyCode::Enter if self.all_done => return (true, UiEffect::Exit),
+            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => self.focus_next(),
+            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => self.focus_prev(),
+            KeyCode::Char(c @ '1'..='9') => self.focus_drive((c as usize) - ('1' as usize)),
+            KeyCode::Up | KeyCode::Char('k') => self.scroll_up(1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll_down(1),
+            KeyCode::PageUp => self.scroll_up(10),
+            KeyCode::PageDown => self.scroll_down(10),
+            KeyCode::Home | KeyCode::Char('g') => self.jump_top(),
+            KeyCode::End | KeyCode::Char('f') => self.resume_follow(),
+            KeyCode::Char('z') => self.toggle_zoom(),
+            KeyCode::Char('r') => self.toggle_report_view(),
+            KeyCode::Char('t') => return (true, UiEffect::CycleTheme),
+            KeyCode::Char('m') => {
+                self.mouse_enabled = !self.mouse_enabled;
+                return (true, UiEffect::SetMouse(self.mouse_enabled));
+            }
+            KeyCode::Char('s') if self.all_done => return (true, UiEffect::SaveReport),
+            _ => return (false, UiEffect::None),
+        }
+        (true, UiEffect::None)
+    }
+
+    /// A click focuses the drive box; the wheel scrolls the log under the cursor. Returns whether
+    /// the screen changed.
+    pub(super) fn handle_mouse(&mut self, m: MouseEvent) -> bool {
+        if self.show_help {
+            return false;
+        }
+        let hit = (self.active_view == ActiveView::LiveBoxes)
+            .then(|| self.drive_at(m.column, m.row))
+            .flatten();
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(idx) = hit {
+                    self.focus_drive(idx);
+                }
+                hit.is_some()
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if let Some(idx) = hit {
+                    self.focus_drive(idx);
+                }
+                if m.kind == MouseEventKind::ScrollUp {
+                    self.scroll_up(3);
+                } else {
+                    self.scroll_down(3);
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn apply_event(&mut self, event: RunnerEvent) {
@@ -903,5 +1016,105 @@ mod tests {
                 .iter()
                 .all(|l| !l.text.starts_with("aviso:"))
         );
+    }
+
+    fn press(app: &mut AppState, code: KeyCode) -> (bool, UiEffect) {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn quit_cancels_first_and_exits_second_even_with_caps_lock() {
+        let mut app = AppState::new(&sample_plans(), true);
+        assert_eq!(press(&mut app, KeyCode::Char('Z')), (true, UiEffect::None));
+        assert!(app.zoomed);
+        assert_eq!(press(&mut app, KeyCode::Esc), (true, UiEffect::None));
+        assert!(!app.zoomed);
+        // Nothing left to close: Esc never cancels a run.
+        assert_eq!(press(&mut app, KeyCode::Esc), (false, UiEffect::None));
+
+        assert_eq!(
+            press(&mut app, KeyCode::Char('Q')),
+            (true, UiEffect::CancelRun)
+        );
+        assert!(app.cancelling);
+        assert_eq!(press(&mut app, KeyCode::Char('q')), (true, UiEffect::Exit));
+    }
+
+    #[test]
+    fn ctrl_c_works_over_the_help_and_other_keys_do_not() {
+        let mut app = AppState::new(&sample_plans(), true);
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.show_help);
+        assert_eq!(press(&mut app, KeyCode::Char('z')), (false, UiEffect::None));
+        assert!(!app.zoomed);
+        assert!(!app.handle_mouse(mouse(MouseEventKind::ScrollUp, 0)));
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            (true, UiEffect::CancelRun)
+        );
+        assert_eq!(press(&mut app, KeyCode::Char('q')), (true, UiEffect::None));
+        assert!(!app.show_help);
+    }
+
+    #[test]
+    fn keys_that_need_the_end_of_the_run_do_nothing_before_it() {
+        let mut app = AppState::new(&sample_plans(), true);
+        for code in [KeyCode::Enter, KeyCode::Char('s')] {
+            assert_eq!(press(&mut app, code), (false, UiEffect::None));
+        }
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.active_view, ActiveView::SummaryReport);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.active_view, ActiveView::LiveBoxes);
+
+        app.set_final_report(empty_final_report());
+        assert_eq!(
+            press(&mut app, KeyCode::Char('s')),
+            (true, UiEffect::SaveReport)
+        );
+        for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('q')] {
+            assert_eq!(press(&mut app, code), (true, UiEffect::Exit));
+        }
+    }
+
+    #[test]
+    fn theme_and_mouse_keys_ask_the_terminal() {
+        let mut app = AppState::new(&sample_plans(), true);
+        assert_eq!(
+            press(&mut app, KeyCode::Char('t')),
+            (true, UiEffect::CycleTheme)
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Char('m')),
+            (true, UiEffect::SetMouse(false))
+        );
+        assert!(!app.mouse_enabled);
+    }
+
+    #[test]
+    fn mouse_focuses_the_box_under_the_cursor_only_in_the_live_view() {
+        let mut app = AppState::new(&sample_plans(), true);
+        app.drive_rects = vec![(0, Rect::new(0, 0, 40, 10)), (1, Rect::new(40, 0, 40, 10))];
+        let click = MouseEventKind::Down(MouseButton::Left);
+        assert!(app.handle_mouse(mouse(click, 50)));
+        assert_eq!(app.focused_drive, 1);
+        assert!(!app.handle_mouse(mouse(click, 90)));
+
+        assert!(app.handle_mouse(mouse(MouseEventKind::ScrollDown, 5)));
+        assert_eq!(app.focused_drive, 0);
+
+        app.toggle_report_view();
+        assert!(!app.handle_mouse(mouse(click, 50)));
+        assert!(app.handle_mouse(mouse(MouseEventKind::ScrollDown, 50)));
+        assert_eq!((app.focused_drive, app.report_scroll), (0, 3));
     }
 }

@@ -22,7 +22,7 @@
 | `tui::session` | The one terminal session: raw mode, panic hook, event reader, theme |
 | `tui::widgets` | Panels, gradient meter, spinner and shortcut line shared by both screens |
 | `tui::menu` | Start menu: `state` (pure transitions), `render` (pure drawing), `mod` (thin async loop) |
-| `tui::state`, `tui::ui` | Run screen state and drawing |
+| `tui::state`, `tui::ui` | Run screen: `state` (runner events, keys and mouse; asks the loop for a `UiEffect`) and `ui` (drawing) |
 | `fuzz_api` | Fuzz entry points, compiled only for tests and `cargo fuzz` |
 
 ## Run flow

@@ -13,9 +13,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use jiff::ZonedDateTime;
-use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use ratatui::crossterm::event::Event;
 use tokio::time;
 
 use crate::discovery::DrivePlan;
@@ -26,148 +24,10 @@ use crate::runner::{ActiveRun, CacheOptions, RunStep};
 use crate::terminal::TaskbarProgress;
 
 pub use self::session::TerminalSession;
-use self::session::lower_code;
-use self::state::{ActiveView, AppState};
+use self::state::{AppState, UiEffect};
 
 /// Shortest time between two frames: events in between are drawn together.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
-
-/// External effects requested by the pure keyboard controller (testable without a terminal).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UiEffect {
-    CancelRun,
-    Exit,
-    CycleTheme,
-    SetMouse(bool),
-    SaveReport,
-}
-
-/// Pure keyboard controller: handles Caps Lock, the Esc ladder and shortcuts.
-fn handle_key(app: &mut AppState, key: KeyEvent) -> (bool, Vec<UiEffect>) {
-    if key.kind != KeyEventKind::Press {
-        return (false, Vec::new());
-    }
-
-    let mut effects = Vec::new();
-    let is_ctrl_c =
-        lower_code(key.code) == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-
-    if is_ctrl_c {
-        if app.all_done || app.cancelling {
-            effects.push(UiEffect::Exit);
-        } else {
-            app.cancelling = true;
-            effects.push(UiEffect::CancelRun);
-        }
-        return (true, effects);
-    }
-
-    if app.show_help {
-        if matches!(
-            lower_code(key.code),
-            KeyCode::Esc | KeyCode::Char('?' | 'q')
-        ) {
-            app.show_help = false;
-            return (true, effects);
-        }
-        return (false, effects);
-    }
-
-    // Preserve uppercase `G` (jump to bottom / follow) vs lowercase `g` (jump to top).
-    if key.code == KeyCode::Char('G') {
-        app.resume_follow();
-        return (true, effects);
-    }
-
-    match lower_code(key.code) {
-        KeyCode::Char('?') => app.show_help = true,
-        KeyCode::Esc => {
-            if app.zoomed {
-                app.zoomed = false;
-            } else if app.active_view == ActiveView::SummaryReport && !app.all_done {
-                app.active_view = ActiveView::LiveBoxes;
-            } else if app.all_done {
-                effects.push(UiEffect::Exit);
-            } else {
-                return (false, effects);
-            }
-        }
-        KeyCode::Char('q') => {
-            if app.all_done || app.cancelling {
-                effects.push(UiEffect::Exit);
-            } else {
-                app.cancelling = true;
-                effects.push(UiEffect::CancelRun);
-            }
-        }
-        KeyCode::Enter if app.all_done => effects.push(UiEffect::Exit),
-        KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => app.focus_next(),
-        KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => app.focus_prev(),
-        KeyCode::Char(c @ '1'..='9') => {
-            let idx = (c as usize) - ('1' as usize);
-            app.focus_drive(idx);
-        }
-        KeyCode::Up | KeyCode::Char('k') => app.scroll_up(1),
-        KeyCode::Down | KeyCode::Char('j') => app.scroll_down(1),
-        KeyCode::PageUp => app.scroll_up(10),
-        KeyCode::PageDown => app.scroll_down(10),
-        KeyCode::Home | KeyCode::Char('g') => app.jump_top(),
-        KeyCode::End | KeyCode::Char('f') => app.resume_follow(),
-        KeyCode::Char('z') => app.toggle_zoom(),
-        KeyCode::Char('r') => app.toggle_report_view(),
-        KeyCode::Char('t') => effects.push(UiEffect::CycleTheme),
-        KeyCode::Char('m') => {
-            app.mouse_enabled = !app.mouse_enabled;
-            effects.push(UiEffect::SetMouse(app.mouse_enabled));
-        }
-        KeyCode::Char('s') if app.all_done => effects.push(UiEffect::SaveReport),
-        _ => return (false, effects),
-    }
-
-    (true, effects)
-}
-
-/// Pure mouse controller: a click focuses the drive box, the wheel scrolls the log under the cursor.
-fn handle_mouse(app: &mut AppState, m: MouseEvent) -> bool {
-    if app.show_help {
-        return false;
-    }
-
-    match m.kind {
-        MouseEventKind::Down(MouseButton::Left) => {
-            if app.active_view == ActiveView::LiveBoxes
-                && let Some(idx) = app.drive_at(m.column, m.row)
-            {
-                app.focus_drive(idx);
-                return true;
-            }
-            false
-        }
-        MouseEventKind::ScrollUp => {
-            if app.active_view == ActiveView::LiveBoxes {
-                if let Some(idx) = app.drive_at(m.column, m.row) {
-                    app.focus_drive(idx);
-                }
-                app.scroll_up(3);
-            } else {
-                app.scroll_up(3);
-            }
-            true
-        }
-        MouseEventKind::ScrollDown => {
-            if app.active_view == ActiveView::LiveBoxes {
-                if let Some(idx) = app.drive_at(m.column, m.row) {
-                    app.focus_drive(idx);
-                }
-                app.scroll_down(3);
-            } else {
-                app.scroll_down(3);
-            }
-            true
-        }
-        _ => false,
-    }
-}
 
 fn taskbar_progress(app: &AppState) -> TaskbarProgress {
     let percent = (app.overall_ratio() * 100.0) as u8;
@@ -218,12 +78,11 @@ pub async fn run_tui(
                 _ = time::sleep_until(next_frame), if dirty => {}
 
                 _ = wait_console_stop() => {
-                    if app.all_done || app.cancelling {
-                        should_exit = true;
-                    } else {
-                        app.cancelling = true;
+                    if app.request_stop() == UiEffect::CancelRun {
                         exit_when_done = true;
                         run.cancel();
+                    } else {
+                        should_exit = true;
                     }
                     dirty = true;
                 }
@@ -258,35 +117,30 @@ pub async fn run_tui(
                             dirty = true;
                         }
                         Some(Event::Mouse(m)) => {
-                            if handle_mouse(&mut app, m) {
-                                dirty = true;
-                            }
+                            dirty |= app.handle_mouse(m);
                         }
                         Some(Event::Key(key)) => {
-                            let (changed, effects) = handle_key(&mut app, key);
+                            let (changed, effect) = app.handle_key(key);
                             dirty |= changed;
-                            for eff in effects {
-                                match eff {
-                                    UiEffect::CancelRun => run.cancel(),
-                                    UiEffect::Exit => should_exit = true,
-                                    UiEffect::CycleTheme => {
-                                        session.cycle_theme();
-                                        dirty = true;
-                                    }
-                                    UiEffect::SetMouse(on) => session.set_mouse(on),
-                                    UiEffect::SaveReport => {
-                                        if let Some(ref rep) = app.final_report {
-                                            let filename = format!(
-                                                "compact-report-{}.txt",
-                                                ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")
-                                            );
-                                            let path = PathBuf::from(&filename);
-                                            app.status_notice = match rep.export_to_file(&path) {
-                                                Ok(()) => Some(trf!("Saved to {0}", filename)),
-                                                Err(err) => Some(trf!("Could not save: {0}", err)),
-                                            };
-                                            dirty = true;
-                                        }
+                            match effect {
+                                UiEffect::None => {}
+                                UiEffect::CancelRun => run.cancel(),
+                                UiEffect::Exit => should_exit = true,
+                                UiEffect::CycleTheme => {
+                                    session.cycle_theme();
+                                }
+                                UiEffect::SetMouse(on) => session.set_mouse(on),
+                                UiEffect::SaveReport => {
+                                    if let Some(ref rep) = app.final_report {
+                                        let filename = format!(
+                                            "compact-report-{}.txt",
+                                            ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")
+                                        );
+                                        let path = PathBuf::from(&filename);
+                                        app.status_notice = match rep.export_to_file(&path) {
+                                            Ok(()) => Some(trf!("Saved to {0}", filename)),
+                                            Err(err) => Some(trf!("Could not save: {0}", err)),
+                                        };
                                     }
                                 }
                             }
@@ -310,88 +164,4 @@ pub async fn run_tui(
     }
 
     Ok(run.build_report(true))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use ratatui::layout::Rect;
-
-    use crate::config::Algorithm;
-    use crate::discovery::{DrivePlan, RunMode};
-
-    use super::*;
-
-    fn press(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    fn make_state() -> AppState {
-        let plans = ["C", "D"]
-            .into_iter()
-            .map(|l| DrivePlan {
-                label: format!("{l}:"),
-                root_path: PathBuf::from(format!("{l}:\\")),
-                mode: RunMode::Compress(Algorithm::Lzx),
-                available: true,
-                initial_space: None,
-                tasks: vec![],
-                skipped_excluded: vec![],
-                skipped_reparse: vec![],
-                skipped_inaccessible: vec![],
-                warnings: vec![],
-            })
-            .collect::<Vec<_>>();
-        AppState::new(&plans, true)
-    }
-
-    #[test]
-    fn key_controller_handles_caps_lock_and_quit_ladder() {
-        let mut app = make_state();
-
-        // Caps Lock 'Z' toggles zoom; Esc exits zoom before quitting
-        let (dirty, eff) = handle_key(&mut app, press(KeyCode::Char('Z')));
-        assert!(dirty);
-        assert!(eff.is_empty());
-        assert!(app.zoomed);
-
-        let (dirty, eff) = handle_key(&mut app, press(KeyCode::Esc));
-        assert!(dirty);
-        assert!(eff.is_empty());
-        assert!(!app.zoomed);
-
-        // First 'Q' cancels; second 'Q' exits immediately
-        let (_, eff1) = handle_key(&mut app, press(KeyCode::Char('Q')));
-        assert_eq!(eff1, vec![UiEffect::CancelRun]);
-        assert!(app.cancelling);
-
-        let (_, eff2) = handle_key(&mut app, press(KeyCode::Char('q')));
-        assert_eq!(eff2, vec![UiEffect::Exit]);
-    }
-
-    #[test]
-    fn key_controller_switches_theme_and_toggles_mouse() {
-        let mut app = make_state();
-        let (_, eff) = handle_key(&mut app, press(KeyCode::Char('t')));
-        assert_eq!(eff, vec![UiEffect::CycleTheme]);
-
-        let (_, eff_m) = handle_key(&mut app, press(KeyCode::Char('m')));
-        assert_eq!(eff_m, vec![UiEffect::SetMouse(false)]);
-        assert!(!app.mouse_enabled);
-    }
-
-    #[test]
-    fn mouse_click_focuses_drive_box_under_cursor() {
-        let mut app = make_state();
-        app.drive_rects = vec![(0, Rect::new(0, 0, 40, 10)), (1, Rect::new(40, 0, 40, 10))];
-        let click = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 50,
-            row: 3,
-            modifiers: KeyModifiers::NONE,
-        };
-        assert!(handle_mouse(&mut app, click));
-        assert_eq!(app.focused_drive, 1);
-    }
 }
