@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 
 - **Portable terminal:** the ZIP now includes a trimmed, locked-down Windows Terminal in
