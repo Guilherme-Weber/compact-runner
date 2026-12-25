@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-25
+
 ### Fixed
 
 - Uncompressing the excluded folders (option `[3]`) could leave the drive when an `excludes` entry

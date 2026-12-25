@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.4.1] - 2026-12-25
+
 ### Corrigido
 
 - Descompactar as pastas excluídas (opção `[3]`) podia sair da unidade quando um item de `excludes`
