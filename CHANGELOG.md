@@ -8,6 +8,16 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- The final report lists the errors by reason, with the first files of each (up to 200 per folder
+  and reason in the JSON, 15 per reason in the text).
+
+### Fixed
+
+- File cache: one file open for writing in another program made its whole batch lose the "already compressed" result, so those
+  files went to `compact.exe` again on every run. Only the files with the failed name are retried.
+
 ## [0.4.1] - 2026-12-25
 
 ### Fixed

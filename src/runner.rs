@@ -15,15 +15,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cache::{
     COMMAND_LINE_BUDGET, CacheError, FileCache, ListedFile, ScanError, ScanOptions, batch_outcomes,
-    split_batches,
+    failed_names, file_name_of, split_batches,
 };
 use crate::config::{Algorithm, normalize_path_key};
 use crate::discovery::{CompactMode, DrivePlan, FolderTask, is_reparse_point};
 use crate::i18n::{tr, trf};
-use crate::parser::{FolderParseAccumulator, ParsedLine};
+use crate::parser::{FolderParseAccumulator, ParsedLine, parse_failure_line};
 use crate::platform::{ChildJobObject, query_disk_space, system_program_path};
 use crate::report::{
-    DriveReport, FinalReport, FolderReport, FolderStatus, free_space_delta, printable,
+    DriveReport, ErrorGroup, FinalReport, FolderReport, FolderStatus, add_errors, free_space_delta,
+    printable,
 };
 
 /// Shortest time between two progress events of one drive.
@@ -613,6 +614,7 @@ impl DriveWorker {
         let mut acc = FolderParseAccumulator::default();
         let mut status = FolderStatus::Completed;
         let mut record_failed = false;
+        let mut errors = Vec::new();
         let batches = [(&pending, false), (&recompress, true)]
             .into_iter()
             .flat_map(|(files, force)| {
@@ -661,11 +663,21 @@ impl DriveWorker {
                 .await;
 
             let batch_status = folder_status(&end, acc.summary_files.is_some());
-            let clean = matches!(end.exit, ProcessExit::Success)
-                && !end.was_cancelled
-                && end.new_errors == 0;
             let keys: Vec<String> = batch.iter().map(ListedFile::key).collect();
-            let outcomes = batch_outcomes(&keys, &reported, clean);
+            let all_named = matches!(end.exit, ProcessExit::Success)
+                && !end.was_cancelled
+                && end.new_errors == end.failures.named;
+            let failed = all_named
+                .then(|| failed_names(&keys, end.failures.names.iter().map(String::as_str)))
+                .flatten();
+            let outcomes = batch_outcomes(&keys, &reported, failed.as_ref());
+            for group in &end.failures.groups {
+                let paths = group
+                    .files
+                    .iter()
+                    .map(|name| failed_path(name, batch, &keys, &reported));
+                add_errors(&mut errors, &group.reason, group.count, paths);
+            }
             acc.finish_batch();
 
             let files = Arc::clone(files);
@@ -693,6 +705,7 @@ impl DriveWorker {
         Some(FolderReport {
             files_unchanged: unchanged,
             directories_scanned: scan.directories,
+            errors,
             ..folder_report(task, start, &acc, status)
         })
     }
@@ -717,7 +730,10 @@ impl DriveWorker {
             .await;
         let status = folder_status(&end, acc.summary_files.is_some());
 
-        folder_report(task, start, &acc, status)
+        FolderReport {
+            errors: end.failures.groups,
+            ..folder_report(task, start, &acc, status)
+        }
     }
 
     fn send_progress(&self, acc: &FolderParseAccumulator, log_lines: VecDeque<CompactLogLine>) {
@@ -751,12 +767,14 @@ impl DriveWorker {
         Fut: Future<Output = (bool, ProcessExit)>,
     {
         let errors_before = acc.error_count;
+        let keep_names = reported.is_some();
 
         // Drain stderr concurrently so the child can never block on a full pipe,
         // and collect error messages to surface inside the drive's log box.
         let stderr_handle = tokio::spawn(async move {
             let mut err_count = 0u64;
             let mut err_lines = Vec::new();
+            let mut failures = Failures::default();
             if let Some(err_pipe) = stderr {
                 let mut reader = BufReader::new(err_pipe);
                 let mut buf = Vec::with_capacity(256);
@@ -769,6 +787,7 @@ impl DriveWorker {
                             let trimmed = printable(text.trim());
                             if !trimmed.is_empty() {
                                 err_count = err_count.saturating_add(1);
+                                failures.add(&trimmed, keep_names);
                                 if err_lines.len() < MAX_STDERR_LINES {
                                     err_lines.push(CompactLogLine {
                                         text: format!("[ERR] {trimmed}"),
@@ -780,7 +799,7 @@ impl DriveWorker {
                     }
                 }
             }
-            (err_count, err_lines)
+            (err_count, err_lines, failures)
         });
 
         // One progress event per interval at most: with file lists compact.exe prints a header line
@@ -874,7 +893,7 @@ impl DriveWorker {
 
         let (was_cancelled, exit) = finish_process(was_cancelled).await;
 
-        let (stderr_errors, stderr_lines) = stderr_handle.await.unwrap_or((0, Vec::new()));
+        let (stderr_errors, stderr_lines, failures) = stderr_handle.await.unwrap_or_default();
         acc.add_external_errors(stderr_errors);
         for line in stderr_lines {
             if pending_logs.len() >= MAX_BATCH_LINES {
@@ -891,6 +910,7 @@ impl DriveWorker {
             was_cancelled,
             exit,
             new_errors: acc.error_count.saturating_sub(errors_before),
+            failures,
         }
     }
 }
@@ -965,6 +985,7 @@ fn folder_report(
         saved_bytes: acc.effective_saved_bytes(),
         compression_ratio: acc.effective_ratio(),
         error_count: acc.error_count,
+        errors: Vec::new(),
         duration_secs: start.elapsed().as_secs_f64(),
         status,
     }
@@ -983,6 +1004,48 @@ struct StreamEnd {
     exit: ProcessExit,
     /// `[ERR]` lines and stderr lines of this call.
     new_errors: u64,
+    failures: Failures,
+}
+
+/// What `compact.exe` wrote to stderr in one call.
+#[derive(Default)]
+struct Failures {
+    groups: Vec<ErrorGroup>,
+    /// Lines that name a file.
+    named: u64,
+    /// Those names, kept only for a file list (its command line bounds them).
+    names: Vec<String>,
+}
+
+impl Failures {
+    fn add(&mut self, line: &str, keep_names: bool) {
+        let Some((name, reason)) = parse_failure_line(line) else {
+            add_errors(&mut self.groups, line, 1, None);
+            return;
+        };
+        self.named = self.named.saturating_add(1);
+        if keep_names {
+            self.names.push(name.to_owned());
+        }
+        add_errors(&mut self.groups, reason, 1, Some(name.to_owned()));
+    }
+}
+
+/// Full path of a file `compact.exe` reported as failed by name, or the name when more than one
+/// file of the batch may be it.
+fn failed_path(
+    name: &str,
+    batch: &[ListedFile],
+    keys: &[String],
+    reported: &HashMap<String, (u64, u64)>,
+) -> String {
+    let mut candidates = batch.iter().zip(keys).filter(|(_, key)| {
+        file_name_of(key).eq_ignore_ascii_case(name) && !reported.contains_key(*key)
+    });
+    match (candidates.next(), candidates.next()) {
+        (Some((file, _)), None) => printable(&file.path().to_string_lossy()).into_owned(),
+        _ => name.to_owned(),
+    }
 }
 
 fn folder_status(end: &StreamEnd, has_summary: bool) -> FolderStatus {
@@ -1161,6 +1224,7 @@ The compression ratio is 2,0 to 1.
             .await;
 
         assert_eq!(report.error_count, 40);
+        assert_eq!(report.errors.iter().map(|g| g.count).sum::<u64>(), 16);
         let mut err_logged = 0usize;
         while let Ok(ev) = rx.try_recv() {
             if let RunnerEvent::FolderProgress { log_lines, .. } = ev {
@@ -1448,6 +1512,64 @@ The compression ratio is 2,0 to 1.
         let mut run = ActiveRun::start(plans, true, &job, cache);
         while !matches!(run.next_step().await, RunStep::AllWorkersDone) {}
         run.build_report(false)
+    }
+
+    /// Real `compact.exe` with a file open for writing elsewhere (a file open only for reading is
+    /// compressed, whatever its share mode): the report names it and gives the
+    /// reason, and the already compressed file of the same batch still enters the cache.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_in_use_is_reported_and_does_not_taint_its_batch() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let base = std::env::temp_dir().join(format!("compact_in_use_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("App");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = "log line ".repeat(8_000);
+        let (done, locked) = (folder.join("done.txt"), folder.join("in use.log"));
+        std::fs::write(&done, &text).unwrap();
+        std::fs::write(&locked, &text).unwrap();
+        let plans = || {
+            crate::discovery::plan_run(
+                crate::discovery::PlanRequest::SingleFolder {
+                    path: &folder,
+                    algorithm: Algorithm::Xpress4k,
+                    force: false,
+                },
+                &crate::config::AppConfig::default(),
+            )
+            .unwrap()
+        };
+        let handle = std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(7)
+            .open(&locked)
+            .unwrap();
+        // Without a cache: compresses done.txt, so the next run finds it already compressed.
+        let whole = run_to_end(plans(), &CacheOptions::default()).await;
+        assert_eq!(whole.errors_by_reason()[0].files, ["in use.log"]);
+
+        let store = Arc::new(FileCache::open(&base.join(crate::cache::CACHE_FILENAME)).unwrap());
+        let cache = CacheOptions {
+            cache: Some(Arc::clone(&store)),
+            rescan: false,
+            skip_reparse: true,
+        };
+        let report = run_to_end(plans(), &cache).await;
+        drop(handle);
+        assert_eq!(report.total_errors(), 1);
+        let errors = report.errors_by_reason();
+        assert_eq!((errors.len(), errors[0].count), (1, 1));
+        assert_eq!(errors[0].files, [locked.to_string_lossy()]);
+        let entries = store
+            .entries_under(&normalize_path_key(&folder.to_string_lossy()))
+            .unwrap();
+        let keys: Vec<&String> = entries.keys().collect();
+        assert_eq!(keys, [&normalize_path_key(&done.to_string_lossy())]);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Real `compact.exe` twice over the same folder with the file cache: the second run sends

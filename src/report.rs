@@ -32,6 +32,48 @@ pub enum FolderStatus {
     Cancelled,
 }
 
+/// Files kept per reason and folder: a tree full of locked files cannot flood the report.
+const MAX_FILES_PER_REASON: usize = 200;
+/// Different reasons kept per folder.
+const MAX_REASONS: usize = 16;
+/// Files the text report lists per reason (the JSON has all that were kept).
+const FILES_IN_TEXT: usize = 15;
+
+/// Files `compact.exe` refused for one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorGroup {
+    /// The message of `compact.exe`, in the language of Windows.
+    pub reason: String,
+    pub count: u64,
+    /// The first files: full paths, or bare names when `compact.exe` was not given a file list.
+    pub files: Vec<String>,
+}
+
+/// Adds errors to `groups` within the limits above; past `MAX_REASONS` a new reason is dropped.
+pub fn add_errors(
+    groups: &mut Vec<ErrorGroup>,
+    reason: &str,
+    count: u64,
+    files: impl IntoIterator<Item = String>,
+) {
+    let idx = match groups.iter().position(|g| g.reason == reason) {
+        Some(idx) => idx,
+        None if groups.len() < MAX_REASONS => {
+            groups.push(ErrorGroup {
+                reason: reason.to_owned(),
+                count: 0,
+                files: Vec::new(),
+            });
+            groups.len() - 1
+        }
+        None => return,
+    };
+    let group = &mut groups[idx];
+    group.count = group.count.saturating_add(count);
+    let room = MAX_FILES_PER_REASON.saturating_sub(group.files.len());
+    group.files.extend(files.into_iter().take(room));
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderReport {
     pub drive_label: String,
@@ -48,6 +90,9 @@ pub struct FolderReport {
     pub saved_bytes: u64,
     pub compression_ratio: f64,
     pub error_count: u64,
+    /// Why files failed, by reason.
+    #[serde(default)]
+    pub errors: Vec<ErrorGroup>,
     pub duration_secs: f64,
     pub status: FolderStatus,
 }
@@ -196,6 +241,26 @@ impl FinalReport {
         all
     }
 
+    /// Errors of every folder by reason, most frequent first, with the first files of each.
+    pub fn errors_by_reason(&self) -> Vec<ErrorGroup> {
+        let mut all = Vec::new();
+        for group in self
+            .drives
+            .iter()
+            .flat_map(|d| &d.folders)
+            .flat_map(|f| &f.errors)
+        {
+            add_errors(
+                &mut all,
+                &group.reason,
+                group.count,
+                group.files.iter().cloned(),
+            );
+        }
+        all.sort_by_key(|g| std::cmp::Reverse(g.count));
+        all
+    }
+
     pub fn format_plain_text(&self) -> String {
         let mut out = String::new();
         let status = if self.cancelled {
@@ -333,6 +398,26 @@ impl FinalReport {
             }
         }
 
+        let errors = self.errors_by_reason();
+        if !errors.is_empty() {
+            let _ = writeln!(
+                out,
+                "--------------------------------------------------------------------------------"
+            );
+            let _ = writeln!(out, "{}", tr(" ERRORS BY REASON:"));
+            for group in &errors {
+                let _ = writeln!(out, "  {:>6}  {}", group.count, group.reason);
+                let shown = group.files.len().min(FILES_IN_TEXT);
+                for file in &group.files[..shown] {
+                    let _ = writeln!(out, "          {file}");
+                }
+                let hidden = group.count.saturating_sub(shown as u64);
+                if shown > 0 && hidden > 0 {
+                    let _ = writeln!(out, "          {}", trf!("... and {0} more", hidden));
+                }
+            }
+        }
+
         let _ = writeln!(
             out,
             "================================================================================"
@@ -410,6 +495,7 @@ mod tests {
             saved_bytes: saved,
             compression_ratio: 2.0,
             error_count: 0,
+            errors: Vec::new(),
             duration_secs: 1.0,
             status: FolderStatus::Completed,
         }
@@ -564,6 +650,39 @@ mod tests {
         assert_eq!(format_duration(3600.0), "01:00:00");
         assert_eq!(format_duration(-5.0), "00:00");
         assert_eq!(format_duration(f64::NAN), "00:00");
+    }
+
+    #[test]
+    fn errors_group_by_reason_across_folders() {
+        let with = |name: &str, reason: &str, n: usize| {
+            let mut f = folder(name, 0);
+            let files = (0..n).map(|i| format!(r"C:\{name}\{i}.log"));
+            add_errors(&mut f.errors, reason, n as u64, files);
+            f
+        };
+        let mut drive = DriveReport::default();
+        drive.add(with("A", "Access is denied.", 1));
+        drive.add(with("B", "In use.", 300));
+        drive.add(with("C", "In use.", 2));
+        let at = ZonedDateTime::now();
+        let report = FinalReport {
+            started_at: at.clone(),
+            finished_at: at,
+            total_duration_secs: 1.0,
+            cancelled: false,
+            elevated: true,
+            drives: vec![drive],
+        };
+
+        let groups = report.errors_by_reason();
+        assert_eq!(groups[0].reason, "In use.");
+        assert_eq!(groups[0].count, 302);
+        assert_eq!(groups[0].files.len(), MAX_FILES_PER_REASON);
+        assert_eq!(groups[1].files, [r"C:\A\0.log"]);
+        let text = report.format_plain_text();
+        assert!(text.contains("302  In use."), "{text}");
+        assert!(text.contains(r"C:\B\14.log") && !text.contains(r"C:\B\15.log"));
+        assert!(text.contains("287"), "{text}");
     }
 
     #[test]

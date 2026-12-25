@@ -8,6 +8,17 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- O relatório final lista os erros por motivo, com os primeiros arquivos de cada um (até 200 por
+  pasta e motivo no JSON, 15 por motivo no texto).
+
+### Corrigido
+
+- Cache de arquivos: um arquivo aberto para escrita em outro programa fazia o lote inteiro perder o resultado "já compactado", e
+  esses arquivos iam de novo ao `compact.exe` a cada execução. Agora só os arquivos com o nome que
+  falhou são tentados de novo.
+
 ## [0.4.1] - 2026-12-25
 
 ### Corrigido
