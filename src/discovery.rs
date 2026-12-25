@@ -801,7 +801,8 @@ fn discover_excluded_uncompress_plans(
             let Some(rel) = normalize_drive_exclude(entry, &root_key, Some(letter)) else {
                 continue;
             };
-            if !seen.insert(rel.clone()) {
+            // Joined to the root, `\D:\Foo` would be `D:\Foo`, and `\C:` the current folder.
+            if rel.contains(':') || !seen.insert(rel.clone()) {
                 continue;
             }
             let full_path = root.join(&rel);
@@ -1616,6 +1617,25 @@ mod tests {
                 ("Windows".to_owned(), CompactMode::UncompressExe, true),
             ]
         );
+    }
+
+    #[test]
+    fn uncompact_excluded_never_leaves_the_drive() {
+        let mut fs = MemFs::default();
+        fs.add_dir(Path::new(r"C:\Real"));
+        fs.add_dir(Path::new(r"D:\Foo"));
+        let mut cfg = cfg_only('C');
+        cfg.drives[0].excludes = [r"\D:\Foo", r"\c:", "/D:/Foo", "Real"]
+            .map(str::to_owned)
+            .to_vec();
+
+        let request = PlanRequest::UncompactExcluded {
+            filter_drives: None,
+        };
+        let plans = plan_run_with_fs(request, &cfg, &fs).unwrap();
+        let paths: Vec<_> = plans[0].tasks.iter().map(|t| t.path.clone()).collect();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(paths, [PathBuf::from(r"C:\real")]);
     }
 
     #[test]

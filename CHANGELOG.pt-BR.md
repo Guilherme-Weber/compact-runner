@@ -8,6 +8,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- Descompactar as pastas excluídas (opção `[3]`) podia sair da unidade quando um item de `excludes`
+  tinha a letra de outra unidade depois de uma barra invertida (`\D:\Foo` no `C:`). Agora esses itens
+  são ignorados.
+
 ## [0.4.0] - 2026-12-25
 
 ### Adicionado

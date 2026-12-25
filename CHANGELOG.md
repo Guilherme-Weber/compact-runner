@@ -8,6 +8,11 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Uncompressing the excluded folders (option `[3]`) could leave the drive when an `excludes` entry
+  had a drive letter after a leading backslash (`\D:\Foo` under `C:`). Such entries are now ignored.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
