@@ -8,6 +8,19 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- O terminal atualizado só entra no lugar se tiver exatamente os arquivos que a versão nova espera.
+  O atualizador recusa um pacote com arquivo do terminal repetido e tem limites menores para essa
+  pasta.
+
+### Corrigido
+
+- Um erro ao desenhar um quadro não deixa mais metade dele para sair junto com o seguinte, e a saída
+  do programa sempre encerra uma atualização de tela que ficou aberta.
+- Cache de arquivos: um cache que uma versão mais nova converte enquanto esta espera por ele é
+  recusado, em vez de usado com o layout errado.
+
 ## [0.5.0] - 2026-12-25
 
 ### Adicionado

@@ -77,6 +77,22 @@ impl Write for FrameWriter {
     }
 }
 
+/// Adds to `frame` what `build` draws, between the marks of a synchronized update (DEC 2026): the
+/// terminal paints the frame whole or not at all, and consoles without it ignore the marks. On an
+/// error `frame` is emptied, so half a frame never goes out with the next one.
+fn build_frame(
+    frame: &FrameBuf,
+    build: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let built = queue!(FrameWriter(Rc::clone(frame)), BeginSynchronizedUpdate)
+        .and_then(|()| build())
+        .and_then(|()| queue!(FrameWriter(Rc::clone(frame)), EndSynchronizedUpdate));
+    if built.is_err() {
+        frame.borrow_mut().clear();
+    }
+    built
+}
+
 fn emit(frame: &FrameBuf) -> std::io::Result<()> {
     let mut bytes = frame.borrow_mut();
     if bytes.is_empty() {
@@ -124,7 +140,7 @@ impl TerminalSession {
         let ui_thread = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
             if std::thread::current().id() == ui_thread {
-                clear_taskbar_progress();
+                end_output();
                 write_terminal_modes(false, false);
                 ratatui::restore();
                 orig_hook(info);
@@ -182,11 +198,8 @@ impl TerminalSession {
 
     pub fn draw(&mut self, f: impl FnOnce(&mut Frame<'_>, Theme)) -> std::io::Result<()> {
         let t = self.theme;
-        // Synchronized update (DEC 2026): the terminal paints the frame whole or not at all.
-        // Consoles without it ignore the markers.
-        queue!(FrameWriter(Rc::clone(&self.frame)), BeginSynchronizedUpdate)?;
-        self.terminal.draw(|frame| f(frame, t))?;
-        queue!(FrameWriter(Rc::clone(&self.frame)), EndSynchronizedUpdate)?;
+        let terminal = &mut self.terminal;
+        build_frame(&self.frame, || terminal.draw(|frame| f(frame, t)).map(drop))?;
         emit(&self.frame)
     }
 
@@ -236,7 +249,7 @@ impl TerminalSession {
         self.input_stop.cancel();
         // A frame cut short by an error or a panic never reaches the screen.
         self.frame.borrow_mut().clear();
-        clear_taskbar_progress();
+        end_output();
         write_terminal_modes(false, false);
         self.mouse_enabled = false;
         self.bracketed_paste = false;
@@ -250,8 +263,11 @@ impl Drop for TerminalSession {
     }
 }
 
-fn clear_taskbar_progress() {
+/// Ends a synchronized update that a failed write may have left open (the terminal would hold back
+/// everything after it) and clears the taskbar progress.
+fn end_output() {
     let mut out = std::io::stdout();
+    let _ = queue!(out, EndSynchronizedUpdate);
     let _ = out.write_all(TaskbarProgress::Hidden.sequence().as_bytes());
     let _ = out.flush();
 }
@@ -355,4 +371,24 @@ pub(super) fn render_too_small(
         h,
     );
     frame.render_widget(Paragraph::new(msg).centered(), r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_frame_leaves_nothing_for_the_next_one() {
+        let frame = FrameBuf::default();
+        let write = |text: &'static [u8]| FrameWriter(Rc::clone(&frame)).write_all(text);
+        let failed = build_frame(&frame, || {
+            write(b"half")?;
+            Err(std::io::Error::other("no size"))
+        });
+        assert!(failed.is_err());
+        assert!(frame.borrow().is_empty());
+
+        build_frame(&frame, || write(b"whole")).unwrap();
+        assert_eq!(*frame.borrow(), b"\x1b[?2026hwhole\x1b[?2026l");
+    }
 }

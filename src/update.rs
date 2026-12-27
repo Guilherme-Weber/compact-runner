@@ -27,8 +27,10 @@ const OLD_SUFFIX: &str = ".compact-runner-old";
 const MAX_API_JSON: usize = 512 << 10; // 512 KiB
 const MAX_ZIP_BYTES: usize = 64 << 20; // 64 MiB
 const MAX_EXE_BYTES: usize = 64 << 20; // 64 MiB uncompressed (the exe is ~3 MB)
-const MAX_TERMINAL_BYTES: usize = 128 << 20; // 128 MiB uncompressed (~28 MB today)
-const MAX_TERMINAL_FILES: usize = 64; // 18 today
+const MAX_TERMINAL_BYTES: usize = 64 << 20; // 64 MiB uncompressed (~28 MB today)
+/// 18 today. Not the exact list: a later version may ship other files, and checks them itself when it
+/// puts the copy in place (`terminal::activate_staged`).
+const MAX_TERMINAL_FILES: usize = 32;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -336,6 +338,14 @@ pub(crate) fn read_package(zip_bytes: &[u8]) -> Result<Package, String> {
             if package.terminal.len() == MAX_TERMINAL_FILES {
                 return Err(tr("a file inside the package exceeds the maximum size").to_owned());
             }
+            // Windows ignores case: the second file would replace the first.
+            if package
+                .terminal
+                .iter()
+                .any(|(seen, _)| seen.eq_ignore_ascii_case(rel))
+            {
+                return Err(trf!("repeated file inside the package: {0}", rel));
+            }
             package.terminal.push((rel.to_owned(), bytes));
         } else if package.exe.is_empty()
             && name
@@ -620,6 +630,31 @@ mod tests {
             b"9.9"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_package_with_repeated_or_too_many_terminal_files_is_refused() {
+        use std::io::Write as _;
+
+        let read = |names: &[String]| {
+            let mut zip_buf = Vec::new();
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("compact-runner.exe", opts).unwrap();
+            writer.write_all(b"MZ").unwrap();
+            for name in names {
+                writer
+                    .start_file(format!("pkg/terminal/{name}"), opts)
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            read_package(&zip_buf).map(|p| p.terminal.len())
+        };
+        let numbered = |n: usize| (0..n).map(|i| format!("{i}.dll")).collect::<Vec<_>>();
+        assert_eq!(read(&numbered(MAX_TERMINAL_FILES)), Ok(MAX_TERMINAL_FILES));
+        assert!(read(&numbered(MAX_TERMINAL_FILES + 1)).is_err());
+        let repeated = ["TerminalApp.dll", "terminalapp.DLL"].map(str::to_owned);
+        assert!(read(&repeated).unwrap_err().contains("terminalapp.DLL"));
     }
 
     fn make_zip_and_release(exe_bytes: &[u8]) -> (Vec<u8>, ReleaseInfo) {

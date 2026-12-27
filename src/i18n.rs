@@ -465,6 +465,10 @@ const PT_BR: &[(&str, &str)] = &[
         "um arquivo dentro do pacote excede o tamanho máximo",
     ),
     (
+        "repeated file inside the package: {0}",
+        "arquivo repetido dentro do pacote: {0}",
+    ),
+    (
         "the extracted file is not a valid Windows executable (MZ)",
         "arquivo extraído não é um executável Windows válido (MZ)",
     ),
