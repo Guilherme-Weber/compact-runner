@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.5.1] - 2026-12-27
+
 ### Alterado
 
 - O terminal atualizado só entra no lugar se tiver exatamente os arquivos que a versão nova espera.
