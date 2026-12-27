@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.6.0] - 2026-12-27
+
 ### Adicionado
 
 - A opção 5 do menu inicial cria um atalho do programa no Menu Iniciar do Windows.
