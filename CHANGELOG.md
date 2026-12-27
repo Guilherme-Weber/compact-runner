@@ -8,6 +8,12 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Uncompressing the excluded folders (menu option 3, `--uncompact-excluded`) skips an `excludes` item
+  made of dots, such as `"."` or `"Folder\\.."`. Windows opens the drive root through it, so the whole
+  drive would be uncompressed. `scripts/uncompact-excluded.ps1` has the same check.
+
 ## [0.5.1] - 2026-12-27
 
 ### Changed

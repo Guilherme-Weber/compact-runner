@@ -273,6 +273,12 @@ pub fn path_rules(data: &[u8]) {
             for task in &plan.tasks {
                 let key = normalize_path_key(&task.path.to_string_lossy());
                 assert!(key.starts_with(r"c:\"), "path escaped the root: {key:?}");
+                // Windows resolves `C:\.`, `C:\...` and `C:\Foo\..` to the root.
+                assert!(
+                    key.split('\\')
+                        .all(|part| part.is_empty() || !part.trim_end_matches('.').is_empty()),
+                    "path with a dot component: {key:?}"
+                );
             }
         }
     }

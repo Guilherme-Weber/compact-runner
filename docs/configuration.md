@@ -102,7 +102,7 @@ The drive's log shows how many files were skipped. The final report adds a `Cach
 
 ## Undoing compression of excluded folders
 
-`compact-runner.exe --uncompact-excluded` (menu option 3) runs `compact /U /S /A /I /EXE` in every folder listed in `excludes`, one process per drive, with the same log boxes as a normal run. It brings a disk back in line with the configuration after a folder was compressed by mistake or by another tool. `scripts/uncompact-excluded.ps1` does the same from PowerShell (`-DryRun` to preview).
+`compact-runner.exe --uncompact-excluded` (menu option 3) runs `compact /U /S /A /I /EXE` in every folder listed in `excludes`, one process per drive, with the same log boxes as a normal run. It brings a disk back in line with the configuration after a folder was compressed by mistake or by another tool. `scripts/uncompact-excluded.ps1` does the same from PowerShell (`-DryRun` to preview). An item with a `.` or `..` component is skipped, because Windows would open the drive root or another folder through it.
 
 ## Start menu
 

@@ -102,7 +102,7 @@ O log da unidade mostra quantos arquivos foram pulados. O relatório final ganha
 
 ## Desfazer a compactação das pastas excluídas
 
-`compact-runner.exe --uncompact-excluded` (opção 3 do menu) executa `compact /U /S /A /I /EXE` em cada pasta listada em `excludes`, um processo por unidade, com as mesmas caixas de log de uma execução normal. Serve para deixar um disco de acordo com a configuração depois que uma pasta foi compactada por engano ou por outra ferramenta. O `scripts/uncompact-excluded.ps1` faz o mesmo pelo PowerShell (`-DryRun` para ver antes).
+`compact-runner.exe --uncompact-excluded` (opção 3 do menu) executa `compact /U /S /A /I /EXE` em cada pasta listada em `excludes`, um processo por unidade, com as mesmas caixas de log de uma execução normal. Serve para deixar um disco de acordo com a configuração depois que uma pasta foi compactada por engano ou por outra ferramenta. O `scripts/uncompact-excluded.ps1` faz o mesmo pelo PowerShell (`-DryRun` para ver antes). Um item com `.` ou `..` no caminho é pulado, porque o Windows abriria por ele a raiz do disco ou outra pasta.
 
 ## Menu inicial
 

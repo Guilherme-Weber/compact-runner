@@ -8,6 +8,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- Descompactar as pastas excluídas (opção 3 do menu, `--uncompact-excluded`) pula um item de
+  `excludes` feito de pontos, como `"."` ou `"Pasta\\.."`. O Windows abre a raiz do disco por ele, e o
+  disco inteiro seria descompactado. O `scripts/uncompact-excluded.ps1` tem a mesma checagem.
+
 ## [0.5.1] - 2026-12-27
 
 ### Alterado
