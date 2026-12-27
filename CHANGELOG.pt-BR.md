@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [0.5.2] - 2026-12-27
+
 ### Corrigido
 
 - Descompactar as pastas excluídas (opção 3 do menu, `--uncompact-excluded`) pula um item de

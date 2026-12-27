@@ -8,6 +8,8 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-27
+
 ### Fixed
 
 - Uncompressing the excluded folders (menu option 3, `--uncompact-excluded`) skips an `excludes` item
