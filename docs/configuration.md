@@ -114,6 +114,7 @@ Opened with a double click, the program shows the menu in the Windows Terminal t
 | `[2]` | Compress one folder: paste the path (`Ctrl+V`, `Win+V`, right click, `Shift+Ins`; quotes from Explorer's "Copy as path" are removed). The algorithm comes from the folder's drive; `Tab` cycles through the four algorithms |
 | `[3]` | Decompress the excluded folders (same as `--uncompact-excluded`) |
 | `[4]` | Quit |
+| `[5]` | Create a Start Menu shortcut, so that Windows search finds the program. It belongs to the account that accepted the UAC prompt; pick the option again after moving the program, or delete the shortcut to remove it |
 
 `↑` / `↓` (or `k` / `j`) and `Enter` choose an option, or press its number; `t` cycles the themes and `q` / `Esc` quit. In the folder field, `Ctrl+U` clears the path and `Esc` goes back to the menu.
 

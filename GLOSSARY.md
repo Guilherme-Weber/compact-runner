@@ -86,7 +86,8 @@ Domain terms used in the code, the configuration guide and the architecture note
 ## Interface
 
 - **Start menu**: the screen shown without arguments: `[1]` all configured folders, `[2]` one
-  folder, `[3]` uncompress the exclusions, `[4]` quit.
+  folder, `[3]` uncompress the exclusions, `[4]` quit, `[5]` create a
+  Start Menu shortcut.
 - **Log box**: one drive's live `compact.exe` output in the run screen grid. A drive's box leaves
   the grid when the drive finishes, and an unavailable drive never gets one
   (`AppState::visible_drive_indices`). When the run ends, every available drive's box comes back.

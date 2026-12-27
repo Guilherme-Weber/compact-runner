@@ -24,7 +24,7 @@
 <details>
 <summary><strong>Start menu screenshot</strong></summary>
 
-<p>The start menu shows the loaded configuration and the update check, then offers: compress everything, compress one folder (paste a path; <code>Tab</code> switches the algorithm), decompress the excluded folders, or quit.</p>
+<p>The start menu shows the loaded configuration and the update check, then offers: compress everything, compress one folder (paste a path; <code>Tab</code> switches the algorithm), decompress the excluded folders, create a Start Menu shortcut, or quit.</p>
 <p><img src="docs/images/menu.png" alt="compact-runner start menu" width="100%" /></p>
 
 </details>

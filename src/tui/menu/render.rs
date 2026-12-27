@@ -44,7 +44,7 @@ pub(super) fn render_menu(frame: &mut Frame<'_>, st: &mut MenuState, t: Theme) {
 
     let footer_text = match st.mode() {
         MenuMode::MainMenu => tr(
-            " [Enter] Confirm  [↑/↓ or 1-4] Choose  [Ctrl+V] Paste folder  [t] Theme  [q/Esc] Quit ",
+            " [Enter] Confirm  [↑/↓ or 1-5] Choose  [Ctrl+V] Paste folder  [t] Theme  [q/Esc] Quit ",
         ),
         MenuMode::SingleFolderInput => tr(
             " [Enter] Start compression  [Tab] Change algorithm  [Ctrl+V] Paste path  [Ctrl+U] Clear  [Esc] Back ",
@@ -148,9 +148,19 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t
             ),
         ),
         (tr("[4] Quit"), tr("Closes compact-runner.")),
+        (
+            tr("[5] Create a Start Menu shortcut"),
+            tr("Finds compact-runner in Windows search; pick it again if you move the program."),
+        ),
     ];
 
-    let mut y = inner.y.saturating_add(1);
+    // Blank lines between the options only when all of them fit that way.
+    let step = if usize::from(inner.height) >= options.len() * 3 {
+        3
+    } else {
+        2
+    };
+    let mut y = inner.y.saturating_add(step - 2);
     for (idx, (title, subtitle)) in options.iter().enumerate() {
         if y + 2 > inner.bottom() {
             break;
@@ -166,6 +176,11 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t
             bold(t.title)
         };
 
+        let (subtitle, subtitle_color) = match st.shortcut() {
+            Some(Ok(link)) if idx == 4 => (trf!("✓ Shortcut created: {0}", link), t.ok),
+            Some(Err(err)) if idx == 4 => (trf!("✗ Shortcut not created: {0}", err), t.fail),
+            _ => ((*subtitle).to_owned(), t.label),
+        };
         let lines = vec![
             Line::from(vec![
                 Span::styled(prefix, bold(t.accent)),
@@ -173,11 +188,11 @@ fn render_main_menu_box(frame: &mut Frame<'_>, area: Rect, st: &mut MenuState, t
             ]),
             Line::from(Span::styled(
                 format!("     {subtitle}"),
-                Style::new().fg(t.label),
+                Style::new().fg(subtitle_color),
             )),
         ];
         frame.render_widget(Paragraph::new(lines), opt_rect);
-        y = y.saturating_add(3);
+        y = y.saturating_add(step);
     }
 }
 
@@ -410,6 +425,28 @@ mod tests {
         terminal
             .draw(|f| render_menu(f, &mut st, TEST_THEME))
             .unwrap();
+    }
+
+    #[test]
+    fn every_option_fits_the_usual_window_and_the_shortcut_result_shows() {
+        let mut st = MenuState::new(&AppConfig::default(), None, true, false);
+        let screen = |st: &mut MenuState, height| {
+            let mut terminal = Terminal::new(TestBackend::new(110, height)).unwrap();
+            terminal.draw(|f| render_menu(f, st, TEST_THEME)).unwrap();
+            let buf = terminal.backend().buffer();
+            buf.content()
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+        };
+        for height in [24, 30, 40] {
+            let text = screen(&mut st, height);
+            assert!(text.contains("[1]") && text.contains("[5]"), "{height}");
+        }
+        st.apply_shortcut_result(Ok(r"C:\Menu\compact-runner.lnk".into()));
+        assert!(screen(&mut st, 30).contains(r"✓ Shortcut created: C:\Menu\compact-runner.lnk"));
+        st.apply_shortcut_result(Err(anyhow::anyhow!("access denied")));
+        assert!(screen(&mut st, 30).contains("✗ Shortcut not created: access denied"));
     }
 
     #[test]

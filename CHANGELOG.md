@@ -8,6 +8,10 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Start menu option 5 creates a shortcut to the program in the Windows Start Menu.
+
 ## [0.5.2] - 2026-12-27
 
 ### Fixed

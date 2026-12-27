@@ -536,8 +536,8 @@ const PT_BR: &[(&str, &str)] = &[
     ),
     // tui/menu
     (
-        " [Enter] Confirm  [↑/↓ or 1-4] Choose  [Ctrl+V] Paste folder  [t] Theme  [q/Esc] Quit ",
-        " [Enter] Confirmar  [↑/↓ ou 1-4] Escolher  [Ctrl+V] Colar pasta direto  [t] Tema  [q/Esc] Sair ",
+        " [Enter] Confirm  [↑/↓ or 1-5] Choose  [Ctrl+V] Paste folder  [t] Theme  [q/Esc] Quit ",
+        " [Enter] Confirmar  [↑/↓ ou 1-5] Escolher  [Ctrl+V] Colar pasta direto  [t] Tema  [q/Esc] Sair ",
     ),
     (
         " [Enter] Start compression  [Tab] Change algorithm  [Ctrl+V] Paste path  [Ctrl+U] Clear  [Esc] Back ",
@@ -585,6 +585,16 @@ const PT_BR: &[(&str, &str)] = &[
     ),
     ("[4] Quit", "[4] Sair"),
     ("Closes compact-runner.", "Encerra o compact-runner."),
+    (
+        "[5] Create a Start Menu shortcut",
+        "[5] Criar atalho no Menu Iniciar",
+    ),
+    (
+        "Finds compact-runner in Windows search; pick it again if you move the program.",
+        "Permite achar o compact-runner na busca do Windows; escolha de novo se mudar o programa de pasta.",
+    ),
+    ("✓ Shortcut created: {0}", "✓ Atalho criado: {0}"),
+    ("✗ Shortcut not created: {0}", "✗ Atalho não criado: {0}"),
     (" Compress one folder ", " Compactar uma pasta específica "),
     (
         "Paste (Ctrl+V / Win+V / right click / Shift+Ins) or type the folder path and press Enter:",
