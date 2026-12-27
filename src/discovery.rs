@@ -481,6 +481,14 @@ fn normalize_drive_exclude(
     (!rel.is_empty()).then(|| rel.to_owned())
 }
 
+/// `true` when a component is only dots and spaces (`.`, `..`, `...`, `.. .`). Windows drops them
+/// or goes up a level, so `C:\.` and `C:\Foo\..` open the drive root instead of a folder inside it.
+fn has_dot_component(rel: &str) -> bool {
+    let filler = |c: char| c == '.' || c.is_whitespace();
+    rel.split('\\')
+        .any(|part| !part.is_empty() && part.chars().all(filler))
+}
+
 /// Builds execution plans for any CLI or interactive menu request using the real OS filesystem.
 pub fn plan_run(request: PlanRequest<'_>, cfg: &AppConfig) -> Result<Vec<DrivePlan>> {
     plan_run_with_fs(request, cfg, &RealFs)
@@ -802,7 +810,7 @@ fn discover_excluded_uncompress_plans(
                 continue;
             };
             // Joined to the root, `\D:\Foo` would be `D:\Foo`, and `\C:` the current folder.
-            if rel.contains(':') || !seen.insert(rel.clone()) {
+            if rel.contains(':') || has_dot_component(&rel) || !seen.insert(rel.clone()) {
                 continue;
             }
             let full_path = root.join(&rel);
@@ -1635,6 +1643,36 @@ mod tests {
         let plans = plan_run_with_fs(request, &cfg, &fs).unwrap();
         let paths: Vec<_> = plans[0].tasks.iter().map(|t| t.path.clone()).collect();
         assert_eq!(plans.len(), 1);
+        assert_eq!(paths, [PathBuf::from(r"C:\real")]);
+    }
+
+    #[test]
+    fn uncompact_excluded_never_targets_the_drive_root() {
+        let entries = [
+            ".",
+            "..",
+            "...",
+            " . ",
+            r"C:\.",
+            r"Real\..",
+            r"Real\.. .",
+            r"Real\.",
+            "\\\\?\\\t\t\\",
+            "Real",
+        ];
+        let mut fs = MemFs::default();
+        // Windows opens the drive root through these names, so the test file system has them too.
+        for entry in entries {
+            fs.add_dir(&Path::new(r"C:\").join(entry.trim()));
+        }
+        let mut cfg = cfg_only('C');
+        cfg.drives[0].excludes = entries.map(str::to_owned).to_vec();
+
+        let request = PlanRequest::UncompactExcluded {
+            filter_drives: None,
+        };
+        let plans = plan_run_with_fs(request, &cfg, &fs).unwrap();
+        let paths: Vec<_> = plans[0].tasks.iter().map(|t| t.path.clone()).collect();
         assert_eq!(paths, [PathBuf::from(r"C:\real")]);
     }
 

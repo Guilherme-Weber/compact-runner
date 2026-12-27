@@ -115,6 +115,12 @@ foreach ($drv in $configured) {
 
     foreach ($entry in $drv.Excludes) {
         $fullPath = if ($entry -match '^[A-Za-z]:\\') { $entry } else { Join-Path $driveRoot $entry }
+        # Only folders inside this drive: `.`, `..`, `...` or an empty path would open its root.
+        $parts = @($fullPath.Substring(2) -split '[\\/]' | Where-Object { $_.Trim() })
+        if ($fullPath -notlike "$driveRoot*" -or $parts.Count -eq 0 -or ($parts -match '^[.\s]+$|:')) {
+            Write-Host "[SKIP] Not a folder inside ${driveRoot}: $entry" -ForegroundColor DarkGray
+            continue
+        }
         if (-not (Test-Path -LiteralPath $fullPath -PathType Container)) {
             continue
         }
