@@ -634,8 +634,13 @@ pub fn needs_upgrade(path: &Path) -> bool {
 /// transaction, so a crash leaves the old cache whole, and gives the freed space back.
 fn upgrade_from_v1(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // Another instance may have converted it while this one waited for the lock.
-    let converts = user_version(&tx)? == 1;
+    // Another instance may have converted it while this one waited for the lock, maybe a newer one
+    // with a layout this version does not know.
+    let converts = match user_version(&tx)? {
+        1 => true,
+        SCHEMA_VERSION => false,
+        found => return Err(CacheError::Schema { found }),
+    };
     if converts {
         tx.execute_batch(&format!(
             "ALTER TABLE files RENAME TO files_v1;{CREATE_TABLES}"
@@ -996,6 +1001,11 @@ mod tests {
             .unwrap();
         assert!(matches!(
             FileCache::open(&old),
+            Err(CacheError::Schema { found: 99 })
+        ));
+        // The layout may change between the first check and the lock of the conversion.
+        assert!(matches!(
+            upgrade_from_v1(&mut Connection::open(&old).unwrap()),
             Err(CacheError::Schema { found: 99 })
         ));
 

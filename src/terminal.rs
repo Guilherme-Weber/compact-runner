@@ -189,6 +189,35 @@ fn is_complete(dir: &Path) -> bool {
         .all(|rel| dir.join(rel).is_file())
 }
 
+/// `true` when `dir` holds nothing but the files this version ships. Checked on a staged copy by the
+/// new version, with its own list: the updater of an older version cannot know a file added later.
+fn has_only_known_files(dir: &Path) -> bool {
+    fn walk(dir: &Path, prefix: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        entries.into_iter().all(|entry| {
+            let Ok(entry) = entry else { return false };
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            let rel = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if kind.is_dir() {
+                let below = format!("{rel}/");
+                WT_ZIP_ALLOWLIST
+                    .iter()
+                    .any(|known| known.starts_with(&below))
+                    && walk(&entry.path(), &below)
+            } else {
+                kind.is_file()
+                    && (WT_ZIP_ALLOWLIST.contains(&rel.as_str())
+                        || [PORTABLE_MARKER, VERSION_FILE].contains(&rel.as_str()))
+            }
+        })
+    }
+    walk(dir, "")
+}
+
 /// `true` when the terminal in `app_dir` is complete and its `VERSION` is `version`.
 fn is_installed(app_dir: &Path, version: &str) -> bool {
     let dir = app_dir.join(TERMINAL_DIR);
@@ -232,7 +261,7 @@ fn activate_staged(app_dir: &Path) {
     if !staged.is_dir() {
         return;
     }
-    if !is_complete(&staged) {
+    if !is_complete(&staged) || !has_only_known_files(&staged) {
         let _ = std::fs::remove_dir_all(&staged);
         return;
     }
@@ -451,6 +480,15 @@ mod tests {
         std::fs::remove_file(staged.join(TERMINAL_EXE)).unwrap();
         activate_staged(&app);
         assert!(!staged.exists(), "an incomplete copy is dropped");
+
+        for extra in ["version.dll", "Microsoft.UI.Xaml/evil.dll", "other/a.txt"] {
+            fill(&staged, "2.0");
+            let path = staged.join(extra);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+            activate_staged(&app);
+            assert!(!staged.exists(), "a copy with {extra} is dropped");
+        }
         assert!(is_installed(&app, "1.0"));
 
         fill(&staged, "2.0");

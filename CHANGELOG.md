@@ -8,6 +8,18 @@ All notable changes to the project. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- The updated terminal is put in place only if it has exactly the files the new version expects.
+  The updater refuses a package with a repeated terminal file and has lower limits for that folder.
+
+### Fixed
+
+- An error while drawing a frame no longer leaves half of it to go out with the next one, and
+  leaving the program always ends a screen update left open.
+- File cache: a cache that a newer version converts while this one waits for it is refused, not
+  used with the wrong layout.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added
