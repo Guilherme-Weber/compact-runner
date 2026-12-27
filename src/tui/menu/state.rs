@@ -29,6 +29,9 @@ pub(super) enum UpdateBanner {
     Failed(UpdateError),
 }
 
+/// Options of the main menu, `[1]` to `[5]`.
+const OPTION_COUNT: usize = 5;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuMode {
     MainMenu,
@@ -41,6 +44,7 @@ pub(super) enum MenuAction {
     RunAll,
     RunSingleFolder { path: PathBuf, algorithm: Algorithm },
     UncompactExcluded,
+    CreateShortcut,
     PasteFromClipboard,
     StartUpdate(ReleaseInfo),
     CycleTheme,
@@ -138,6 +142,8 @@ pub(super) struct MenuState {
     config_summary: Vec<String>,
     elevated: bool,
     update_banner: UpdateBanner,
+    /// Result of the last shortcut request: where it went, or why it failed.
+    shortcut: Option<Result<String, String>>,
     spinner_tick: usize,
 }
 
@@ -185,6 +191,7 @@ impl MenuState {
             } else {
                 UpdateBanner::Disabled
             },
+            shortcut: None,
             spinner_tick: 0,
         }
     }
@@ -239,6 +246,17 @@ impl MenuState {
 
     pub(super) fn spinner_char(&self) -> &'static str {
         spinner_char(self.spinner_tick)
+    }
+
+    pub(super) const fn shortcut(&self) -> Option<&Result<String, String>> {
+        self.shortcut.as_ref()
+    }
+
+    pub(super) fn apply_shortcut_result(&mut self, res: anyhow::Result<PathBuf>) {
+        self.shortcut = Some(
+            res.map(|link| printable(&link.display().to_string()).into_owned())
+                .map_err(|err| printable(&format!("{err:#}")).into_owned()),
+        );
     }
 
     pub(super) fn clear_option_rects(&mut self) {
@@ -394,6 +412,7 @@ impl MenuState {
                 (true, MenuAction::None)
             }
             2 => (true, MenuAction::UncompactExcluded),
+            4 => (true, MenuAction::CreateShortcut),
             _ => (true, MenuAction::Quit),
         }
     }
@@ -401,18 +420,14 @@ impl MenuState {
     fn handle_main_menu_key(&mut self, key: KeyEvent) -> (bool, MenuAction) {
         match lower_code(key.code) {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.selected = if self.selected == 0 {
-                    3
-                } else {
-                    self.selected - 1
-                };
+                self.selected = (self.selected + OPTION_COUNT - 1) % OPTION_COUNT;
                 (true, MenuAction::None)
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.selected = (self.selected + 1) % 4;
+                self.selected = (self.selected + 1) % OPTION_COUNT;
                 (true, MenuAction::None)
             }
-            KeyCode::Char(digit @ '1'..='4') => {
+            KeyCode::Char(digit @ '1'..='5') => {
                 self.activate_option(usize::from(digit as u8 - b'1'))
             }
             KeyCode::Char('q') | KeyCode::Esc => (true, MenuAction::Quit),
@@ -617,6 +632,14 @@ mod tests {
             st.handle_key(press(KeyCode::Enter), &cfg).1,
             MenuAction::UncompactExcluded
         );
+        assert_eq!(
+            st.handle_key(press(KeyCode::Char('5')), &cfg).1,
+            MenuAction::CreateShortcut
+        );
+        st.handle_key(press(KeyCode::Down), &cfg);
+        assert_eq!(st.selected(), 0);
+        st.handle_key(press(KeyCode::Up), &cfg);
+        assert_eq!(st.selected(), 4);
         st.handle_key(press(KeyCode::Char('2')), &cfg);
         assert_eq!(st.mode(), MenuMode::SingleFolderInput);
     }

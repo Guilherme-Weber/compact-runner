@@ -24,7 +24,7 @@ O `compact-runner` compacta discos inteiros com o `compact.exe` do próprio Wind
 <details>
 <summary><strong>Captura do menu inicial</strong></summary>
 
-<p>O menu inicial mostra a configuração carregada e a verificação de atualização e oferece: compactar tudo, compactar uma pasta (colando o caminho; <code>Tab</code> troca o algoritmo), descompactar as pastas excluídas ou sair.</p>
+<p>O menu inicial mostra a configuração carregada e a verificação de atualização e oferece: compactar tudo, compactar uma pasta (colando o caminho; <code>Tab</code> troca o algoritmo), descompactar as pastas excluídas, criar um atalho no Menu Iniciar ou sair.</p>
 <p><img src="docs/images/menu.pt-BR.png" alt="Menu inicial do compact-runner" width="100%" /></p>
 
 </details>

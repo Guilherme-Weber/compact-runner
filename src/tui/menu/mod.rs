@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio::time;
 
 use crate::config::{Algorithm, AppConfig, validate_update_repo};
-use crate::platform::{read_clipboard_text_async, wait_console_stop};
+use crate::platform::{create_start_menu_shortcut, read_clipboard_text_async, wait_console_stop};
 use crate::update::{self, PendingRestart, UpdateError};
 
 use super::session::TerminalSession;
@@ -54,6 +54,10 @@ async fn dispatch_action(
         MenuAction::PasteFromClipboard => {
             let text = read_clipboard_text_async().await;
             st.apply_clipboard_result(text, cfg);
+            None
+        }
+        MenuAction::CreateShortcut => {
+            st.apply_shortcut_result(create_start_menu_shortcut().await);
             None
         }
         MenuAction::StartUpdate(rel) => {

@@ -114,6 +114,7 @@ Aberto com dois cliques, o programa mostra o menu no Windows Terminal que vem em
 | `[2]` | Compacta uma pasta: cole o caminho (`Ctrl+V`, `Win+V`, botão direito, `Shift+Ins`; as aspas do "Copiar como caminho" do Explorer são removidas). O algoritmo vem da unidade da pasta; `Tab` percorre os quatro algoritmos |
 | `[3]` | Descompacta as pastas excluídas (o mesmo que `--uncompact-excluded`) |
 | `[4]` | Sair |
+| `[5]` | Cria um atalho no Menu Iniciar, para a busca do Windows achar o programa. Ele fica na conta que aceitou o aviso do UAC; escolha a opção de novo depois de mudar o programa de pasta, ou apague o atalho para removê-lo |
 
 `↑` / `↓` (ou `k` / `j`) e `Enter` escolhem uma opção, ou aperte o número dela; `t` troca o tema e `q` / `Esc` saem. No campo da pasta, `Ctrl+U` limpa o caminho e `Esc` volta ao menu.
 

@@ -17,6 +17,10 @@ use windows::{
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize, IPersistFile,
+            },
             Console::{
                 CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, GetConsoleWindow,
                 SetConsoleCtrlHandler,
@@ -38,12 +42,17 @@ use windows::{
                 QueryFullProcessImageNameW,
             },
         },
-        UI::WindowsAndMessaging::{
-            DeleteMenu, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
-            IsWindowVisible, MF_BYCOMMAND,
+        UI::{
+            Shell::{
+                FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
+            },
+            WindowsAndMessaging::{
+                DeleteMenu, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
+                IsWindowVisible, MF_BYCOMMAND,
+            },
         },
     },
-    core::{BOOL, HSTRING, PWSTR},
+    core::{BOOL, HSTRING, Interface, PWSTR},
 };
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -246,6 +255,69 @@ pub async fn read_clipboard_text_async() -> Option<String> {
         }
     }
     None
+}
+
+/// Creates (or replaces) the Start Menu shortcut to this executable and returns its path. It goes
+/// to the profile of the account that runs the program, the one that accepted the UAC prompt.
+pub async fn create_start_menu_shortcut() -> Result<PathBuf> {
+    tokio::task::spawn_blocking(|| {
+        let link = start_menu_programs_dir()?.join("compact-runner.lnk");
+        write_shortcut(&std::env::current_exe()?, &link)?;
+        Ok(link)
+    })
+    .await?
+}
+
+/// `Start Menu\Programs` of the current user.
+#[cfg(windows)]
+fn start_menu_programs_dir() -> Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    // SAFETY: valid folder ID and no token (current user); on success the returned string is
+    // null-terminated, is read once and then freed as the API requires.
+    unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None)?;
+        let dir = PathBuf::from(std::ffi::OsString::from_wide(raw.as_wide()));
+        CoTaskMemFree(Some(raw.as_ptr().cast()));
+        Ok(dir)
+    }
+}
+
+#[cfg(not(windows))]
+fn start_menu_programs_dir() -> Result<PathBuf> {
+    bail!("Windows only")
+}
+
+/// Writes the shortcut file `link` to `target`, started in the folder of `target`.
+#[cfg(windows)]
+fn write_shortcut(target: &Path, link: &Path) -> Result<()> {
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            // SAFETY: matches the successful `CoInitializeEx` on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    // SAFETY: COM is initialized on this thread before the object is created and, by drop order,
+    // uninitialized after both interfaces are released; the strings outlive each call.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _com = ComGuard;
+        let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        shell_link.SetPath(&HSTRING::from(target))?;
+        if let Some(dir) = target.parent() {
+            shell_link.SetWorkingDirectory(&HSTRING::from(dir))?;
+        }
+        let file: IPersistFile = shell_link.cast()?;
+        file.Save(&HSTRING::from(link), true)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_shortcut(_target: &Path, _link: &Path) -> Result<()> {
+    bail!("Windows only")
 }
 
 /// Returns `true` if the current process is running with elevated Administrator privileges.
@@ -501,7 +573,63 @@ impl ChildJobObject {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{parent_pid, process_image, system_program_path};
+    use windows::Win32::System::Com::STGM_READ;
+
+    use super::*;
+
+    /// Target and working folder stored in a shortcut file.
+    fn read_shortcut(link: &Path) -> (String, String) {
+        // SAFETY: test-only COM calls on this thread, with local buffers; the thread ends with the
+        // test, so COM stays initialized until then.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let shell_link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let file: IPersistFile = shell_link.cast().unwrap();
+            file.Load(&HSTRING::from(link), STGM_READ).unwrap();
+            let (mut target, mut dir) = ([0u16; 1024], [0u16; 1024]);
+            shell_link
+                .GetPath(&mut target, std::ptr::null_mut(), 0)
+                .unwrap();
+            shell_link.GetWorkingDirectory(&mut dir).unwrap();
+            let text = |buf: &[u16]| {
+                String::from_utf16_lossy(buf.split(|&unit| unit == 0).next().unwrap_or_default())
+            };
+            (text(&target), text(&dir))
+        }
+    }
+
+    #[test]
+    fn shortcut_points_to_the_program_and_is_replaced() {
+        // As in the program: COM must work with DLLs restricted to System32.
+        harden_dll_search();
+        let dir = std::env::temp_dir().join(format!("compact-runner-lnk-{}", std::process::id()));
+        let moved = dir.join("Pasta nova ção");
+        std::fs::create_dir_all(&moved).unwrap();
+        let link = dir.join("compact-runner.lnk");
+        for folder in [&dir, &moved] {
+            let exe = folder.join("compact-runner.exe");
+            std::fs::write(&exe, b"MZ").unwrap();
+            write_shortcut(&exe, &link).unwrap();
+            let (target, start_in) = read_shortcut(&link);
+            // The shell expands 8.3 names in the temporary folder, so compare the real paths.
+            assert_eq!(
+                std::fs::canonicalize(target).unwrap(),
+                std::fs::canonicalize(&exe).unwrap()
+            );
+            assert_eq!(
+                std::fs::canonicalize(start_in).unwrap(),
+                std::fs::canonicalize(folder).unwrap()
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn start_menu_folder_exists() {
+        let dir = start_menu_programs_dir().unwrap();
+        assert!(dir.is_dir(), "{}", dir.display());
+    }
 
     #[test]
     fn parent_process_has_an_image_path() {
